@@ -8,6 +8,7 @@ pub(crate) fn post(skater: &mut SkaterRuntime, frame: Frame) -> Result<(), Strin
     let mode = skater.wipeout.mode(p)?;
     skater.biped_air.state.post_physics(
         PostInput {
+            stay_until_ground: crate::options::HIGH_FALL_STAY.load(std::sync::atomic::Ordering::Relaxed),
             flags_2484: p.flags_2484,
             state_timer_2664: p.state_timer_2664,
             forward_224: p.effective_anim_transform_192[2].map(f32::from_bits),

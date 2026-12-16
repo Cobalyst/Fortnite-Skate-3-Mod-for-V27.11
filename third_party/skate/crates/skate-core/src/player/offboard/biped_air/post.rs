@@ -9,6 +9,8 @@ pub use checks::Settings;
 mod tests;
 #[derive(Clone, Copy, Debug)]
 pub struct PostInput {
+    ///Fortnite mod (high fall key): leaves out the two reason 26 requests, a very long fall.
+    pub stay_until_ground: bool,
     pub flags_2484: u32,
     pub state_timer_2664: f32,
     pub forward_224: Vector,
@@ -16,6 +18,8 @@ pub struct PostInput {
     pub input_2708: f32,
     pub input_2704: f32,
 }
+///Seconds in the air without a landing in sight after which Skate 3 lets the skater go limp.
+pub const LONG_FALL_SECONDS: f32 = f32::from_bits(0x3ff33333);
 impl super::State {
     ///Caller synchronizes the canonical landing manager immediately before this.
     pub fn post_physics(
@@ -30,7 +34,10 @@ impl super::State {
         if input.flags_2484 & 2 != 0 {
             checks::skeleton_air(requests, settings, mode, frame);
         }
-        if !self.result.valid_404 && input.state_timer_2664 > f32::from_bits(0x3ff33333) {
+        if !input.stay_until_ground
+            && !self.result.valid_404
+            && input.state_timer_2664 > LONG_FALL_SECONDS
+        {
             requests.request(26, 0.);
         }
         if self.flags_544_550[3] {
@@ -61,7 +68,8 @@ impl super::State {
         if self.time_remaining_444 < 0.0 && self.flags_544_550[4] {
             requests.request(31, 0.);
         }
-        if self.time_remaining_444 > 4.0
+        if !input.stay_until_ground
+            && self.time_remaining_444 > 4.0
             && (input.input_2708.abs() > 0.01 || input.input_2704.abs() > 0.01)
         {
             requests.request(26, 0.);

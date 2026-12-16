@@ -196,7 +196,7 @@ namespace DropperSeams
     // another (same plane within 1 cm, facing each other), e.g. a mega down ramp's bottom on the lower
     // ramp's top deck. In one mesh neither would exist; as two meshes the buried deck's sharp crest edge
     // sat right where the down ramp's slope begins, a wheel there touched it and the board was pushed
-    // up off the slope (2026-10-11 game: thrown into the air at the joint, 5.8 -> 2.7 m/s; engine test:
+    // up off the slope (in the game: thrown into the air at the joint, 5.8 -> 2.7 m/s; engine test:
     // the same launch at the same joint). Both covered faces are taken out; every face that can be
     // ridden keeps its shape. Starts = first triangle of each piece plus the end (updated). Returns the
     // number of triangles taken out.
@@ -297,7 +297,7 @@ namespace DropperSeams
     // it, nowhere near that block's own edges, so Join can't pair it). The two are separate meshes, so
     // the piece's last edge there keeps the sharp corner it has against its own bottom / end wall, and
     // the wheels catch it as a lip (engine test: a kicker took 7.4 -> 6.3 m/s in one frame at its front
-    // edge; 7.4 -> 7.2 with that edge smooth; 2026-10-11 game: thrown into the air at a stacked mega
+    // edge; 7.4 -> 7.2 with that edge smooth; in the game: thrown into the air at a stacked mega
     // ramp's foot, 5.8 -> 2.7 m/s). An edge of an upward face that lies along a supporting surface (the
     // scanned ground, or another piece's upward face; within 3 cm above it or up to 6 cm under, over its
     // whole length) gets the code it would have if the face and that surface were one mesh, as Join

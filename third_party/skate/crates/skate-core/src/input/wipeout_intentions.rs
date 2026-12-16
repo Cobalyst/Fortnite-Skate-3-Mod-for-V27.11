@@ -21,8 +21,7 @@ pub fn produce(
     emit("WipeoutGestureX", if gesture { axis(9) } else { 0.0 });
     emit("WipeoutGestureY", if gesture { axis(10) } else { 0.0 });
     let control = physical_flags_204 & 0x100 != 0;
-    // Fortnite skate mod (2026-10-10, bug report "Hall of Meat left stick horizontal movement is
-    // inverted"): the body control's left/right is mirrored against Skate 3, so X is negated here
+    // Fortnite skate mod: the Hall of Meat body control's left/right is mirrored against Skate 3, so X is negated here
     // (Hall of Meat control only; riding, grinding and off-board steering read the stick unchanged).
     let x = if control { -axis(7) } else { 0.0 };
     let y = if control { axis(8) } else { 0.0 };

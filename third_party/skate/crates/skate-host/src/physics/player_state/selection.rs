@@ -48,6 +48,19 @@ pub(super) fn advance(
     let requested = skater.player_state.selector.calculate(current, &input);
     skater.player_state.requested_state = requested;
     if requested != current {
+        if requested == skate_core::player::state::PhysicalStateId::WipeoutGround {
+            //The reasons belong to this bail only when the request flag (2468 bit 18) is what selected it.
+            let reasons = if p.flags_2468 & 0x4_0000 != 0 {
+                skater.wipeout.last_reasons.lock().map(|l| l.clone()).unwrap_or_default()
+            } else {
+                "chosen by the state itself".into()
+            };
+            crate::notices::push(format!(
+                "[bail] {current:?} for {:.2} s, {:.1} m/s up: {reasons}",
+                p.state_timer_2664,
+                physics.board.bodies()[6].rates.linear_velocity.y,
+            ));
+        }
         //82DB5FF4 restores the actual counter also used by ground-history.
         skater.player_input.player.ground_history_frames_1304 = 100;
         super::transition::set(physics, skater, requested)?;

@@ -7,9 +7,23 @@ using namespace SDK;
 namespace
 {
     ACameraActor* Camera = nullptr;
+    int32 CameraIndex = -1;         // its GObjects slot
     UWorld* CameraWorld = nullptr;  // the camera belongs to this world (a new match makes a new one)
     bool bViewing = false;
     int LoggedFov = 0;
+
+    // The camera is still a live actor. It goes away with its match; the pointer must never be used
+    // after that (the lobby used to keep writing the Hall of Meat grade into the destroyed camera).
+    bool Live()
+    {
+        if (Camera && CameraIndex >= 0 && CameraIndex < UObject::GObjects->Num() &&
+            UObject::GObjects->GetByIndex(CameraIndex) == Camera && Camera->IsA(ACameraActor::StaticClass()) &&
+            UKismetSystemLibrary::IsValid(Camera))
+            return true;
+        Camera = nullptr;
+        CameraIndex = -1;
+        return false;
+    }
 
     // Mouse orbit around the skater, on top of Skate 3's camera.
     float OrbitYaw = 0, OrbitPitch = 0;      // degrees
@@ -40,8 +54,8 @@ namespace
 void SkateCamera::Begin(UWorld* World, APlayerController* PC)
 {
     if (!World || !PC) return;
-    if (World != CameraWorld) { Camera = nullptr; CameraWorld = World; }
-    if (!Camera)
+    if (World != CameraWorld) { Camera = nullptr; CameraIndex = -1; CameraWorld = World; }
+    if (!Live())
     {
         FTransform T{};
         T.Rotation.W = 1;
@@ -55,6 +69,7 @@ void SkateCamera::Begin(UWorld* World, APlayerController* PC)
             Log("Camera: could not spawn the skate camera");
             return;
         }
+        CameraIndex = Camera->Index;
         if (Camera->CameraComponent)
             Camera->CameraComponent->bConstrainAspectRatio = 0;  // no black bars on wide screens
     }
@@ -75,7 +90,7 @@ void SkateCamera::AddLook(float DeltaX, float DeltaY)
 
 void SkateCamera::UpdateFixed(APlayerController* PC, const FVector& Location, const FRotator& Rotation)
 {
-    if (!Camera || !PC)
+    if (!PC || !Live())
         return;
     Camera->K2_SetActorLocationAndRotation(Location, Rotation, false, nullptr, true);
     PC->SetControlRotation(FRotator{ Rotation.Pitch, Rotation.Yaw, 0.0 });
@@ -88,7 +103,7 @@ void SkateCamera::UpdateFixed(APlayerController* PC, const FVector& Location, co
 
 void SkateCamera::Update(APlayerController* PC, const SkState& Sk)
 {
-    if (!Camera || !PC || !Sk.camera_valid)
+    if (!PC || !Sk.camera_valid || !Live())
         return;
     FVector Forward{ Sk.camera_forward[0], Sk.camera_forward[1], Sk.camera_forward[2] };
     FVector Up{ Sk.camera_up[0], Sk.camera_up[1], Sk.camera_up[2] };
@@ -152,9 +167,17 @@ void SkateCamera::End(APlayerController* PC, AActor* ViewTarget)
     bViewing = false;
 }
 
+void SkateCamera::Forget()
+{
+    Camera = nullptr;
+    CameraIndex = -1;
+    CameraWorld = nullptr;
+    bViewing = false;
+}
+
 void SkateCamera::SetHomGrade(float Weight)
 {
-    if (!Camera || !Camera->CameraComponent) return;
+    if (!Live() || !Camera->CameraComponent) return;
     UCameraComponent* C = Camera->CameraComponent;
     FPostProcessSettings& P = C->PostProcessSettings;
     P.bOverride_ColorSaturation = Weight > 0.f ? 1 : 0;

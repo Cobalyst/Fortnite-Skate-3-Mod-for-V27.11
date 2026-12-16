@@ -1,6 +1,7 @@
 //! PhysicalPlayer startup, PostInput, state selection and state publication.
 //! Native control decisions use original TU3 functions and stock collections;
 //! host ownership replaces the original player component pointers.
+mod launch;
 mod post_input;
 mod pre_state;
 mod publication;
@@ -9,6 +10,7 @@ mod selection;
 mod transition;
 mod wipeout_output;
 use super::{GamePhysics, skater::SkaterRuntime};
+pub(crate) use launch::{LaunchReport, LaunchRequest, apply_launch};
 use skate_core::{
     physics::filtered_state::{FilteredState, FilteredStateOutput},
     player::{

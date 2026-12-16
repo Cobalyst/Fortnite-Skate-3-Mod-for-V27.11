@@ -2,7 +2,7 @@
 
 Skate 3's skating inside offline Fortnite (Chapter 4 Season OG, v27.11). Press J in a match and your
 character drops onto a Skate 3 board. You get Skate 3's own physics, tricks, grinds, bails, camera,
-sounds, trick display, Hall of Meat and object dropper.
+sounds, trick display, Hall of Meat and object dropper, and your skating shows in Fortnite's replays.
 
 **Just want to play?** Download the `.rar` from the [Releases](../../releases/latest) page and follow the
 README inside it. This repository is the source code, for people who want to read or change the mod.
@@ -14,13 +14,15 @@ data the mod needs from the player's own copy of Skate 3.
 
 | Folder | What it is |
 |---|---|
-| `SkateMod/src` | The mod DLL (C++). It is injected into Fortnite and runs skate mode, the camera, the HUD, audio, the object dropper and keybinds. |
+| `SkateMod/src` | The mod DLL (C++). It is injected into Fortnite and runs skate mode, the camera, the HUD, the object dropper, replays and keybinds. |
+| `SkateMod/src/sound` | Runs Skate 3's own sound program (Xbox 360 code from the player's copy of the game) and plays what it makes. |
 | `SkateMod/padreader` | `PadReader.exe`: reads the controller outside the game and shares its state with the mod. |
 | `SkateEngine` | `skate_engine.dll` (Rust): a C interface around the Skate 3 engine. |
 | `third_party/skate` | The Skate 3 engine crates from the 2010 Rust Rewrite Mashup / SK8-ENGINE, with this mod's changes. |
 | `third_party/minhook`, `third_party/miniaudio` | Hooking library and audio library. |
 | `setup` | The setup program's scripts (`fnskate_setup.py` and `lib/`) plus the manifest that checks every file it builds. |
-| `skate-data` | The mod's own default settings and sound configs (no Skate 3 content). |
+| `setup/native` | `ppcemu.dll` (C++): starts Skate 3's sound program once during the setup and saves its state for the mod. |
+| `setup/defaults` | The mod's own default settings, keybinds and menu sound list (no Skate 3 content). |
 | `bin` | The GameInput service helper scripts. Built files also go here. |
 | `tools/Dumper-7_Fortnite-27.11.patch` | The changes Dumper-7 needs to dump Fortnite 27.11's SDK. |
 
@@ -44,10 +46,11 @@ Then run:
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-The script puts `SkateMod.dll`, `PadReader.exe` and `skate_engine.dll` in `bin/`.
+The script puts `SkateMod.dll`, `PadReader.exe` and `skate_engine.dll` in `bin/` and `ppcemu.dll` in
+`setup/lib/`.
 
-To run your build, copy those three files over the ones in an installed release's `bin` folder. The
-release also contains what the setup program runs on, which isn't stored here:
+To run your build, copy the three files in `bin/` over the ones in an installed release's `bin` folder.
+The release also contains what the setup program runs on, which isn't stored here:
 
 - the embedded Python 3.9 with NumPy (`setup/python`)
 - vgmstream (`setup/vgmstream`)

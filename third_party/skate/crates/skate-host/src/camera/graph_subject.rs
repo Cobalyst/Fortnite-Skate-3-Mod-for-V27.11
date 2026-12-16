@@ -9,6 +9,9 @@ pub(crate) struct CameraGraphSubject {
     pub manual: bool,                //580
     pub offboard_air: bool,          //612
     pub running_out: bool,           //616
+    /// `IsGroundMount` (processed flags2488 bit31): the board is laid down in
+    /// front and stepped on, the only way onto it without an air phase.
+    pub ground_mount: bool,
     pub footplant: bool,             //620
     pub handplant: bool,             //624
     pub hippy_jump: bool,            //628

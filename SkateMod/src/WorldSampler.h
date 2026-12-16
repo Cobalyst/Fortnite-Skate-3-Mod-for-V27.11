@@ -44,6 +44,9 @@ public:
     // ground had no collision: both traces started inside it and found the ground underneath.
     bool bHillsWhenOnTop = true;
     bool bOnTop = false;       // this patch: skater found on top of the world
+    // The better ground rules for a skater under the open sky (GroundColumn.h): no more holes at the
+    // foot of hills, at trees on slopes and at stacked rocks (mod_settings.txt: ground_repair).
+    bool bGroundRepair = true;
     std::string OnTopWhy;
     void NoteWall(const std::string& What);
     std::unordered_set<std::string> WallNames;  // objects already logged as walls
@@ -83,6 +86,18 @@ private:
     float TraceDownPastTrees(SDK::UObject* WorldContext, float X, float Y, float Top, float Bottom, bool* bInside = nullptr) const;
     float TraceDown(SDK::UObject* WorldContext, float X, float Y, float Top, float Bottom,
                     SDK::UPrimitiveComponent** HitComp = nullptr, bool* bInside = nullptr, bool bPawn = false) const;
+
+    struct ColumnTraces;
+    friend struct ColumnTraces;
+    struct LandPiece { SDK::UPrimitiveComponent* Comp; int Index; float X0, Y0, X1, Y1; };
+    std::vector<LandPiece> Land;              // the terrain around the patch
+    ULONGLONG LandTime = 0;
+    SDK::FVector LandAt{};
+    void GatherLand(SDK::UObject* WorldContext);
+    std::vector<SDK::AActor*> LeftOut;        // trees the column being traced looks past
+    bool bOpenSky = false;                    // this patch: nothing but trees above the skater
+    bool bAboveTerrain = false;               // and it stands on or above the terrain
+    int Repaired[2] = {};                     // columns lifted from below the terrain, gaps closed (log)
 
     SDK::FVector Centre{};
     SDK::FVector Feet{};

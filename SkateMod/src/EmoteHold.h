@@ -11,6 +11,9 @@
 // While skating only: the counter is parked (kept in Hold::Parked, so emotes that start or end
 // while skating keep it balanced) and handed back when skating ends, the leash follows the pawn
 // and the controller's "actively moving" flag is cleared. Outside skate mode nothing is touched.
+//
+// So nothing in skate mode ends an emote by itself: Stop does, with the ability's own cancel (what
+// Fortnite calls when the player walks off). It is called on the client and on the server.
 namespace EmoteHold
 {
     struct Hold
@@ -21,4 +24,7 @@ namespace EmoteHold
 
     void WhileSkating(SDK::APlayerController* PC, const SDK::FVector& PawnAt, Hold& H, const char* Side);
     void Release(SDK::APlayerController* PC, Hold& H, const char* Side);
+
+    int Running(SDK::ACharacter* Character);   // emotes this character is doing right now
+    int Stop(SDK::ACharacter* Character, const char* Side, const char* Why);   // ends them all; how many there were
 }

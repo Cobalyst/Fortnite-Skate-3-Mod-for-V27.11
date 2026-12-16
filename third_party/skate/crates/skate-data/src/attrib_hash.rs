@@ -29,8 +29,11 @@ pub fn hash(text: &str) -> u64 {
     }
     mix(a,b,c).2
 }
+/// The identity of a name: its own number when it is written as one, else its hash.
+pub fn numeric_id(text: &str) -> u64 {
+    text.strip_prefix("Hash_").or_else(|| text.strip_prefix("0x"))
+        .and_then(|hex| u64::from_str_radix(hex,16).ok()).unwrap_or_else(|| hash(text))
+}
 pub fn numeric_name(text: &str) -> String {
-    let key = text.strip_prefix("Hash_").or_else(|| text.strip_prefix("0x"))
-        .and_then(|hex| u64::from_str_radix(hex,16).ok()).unwrap_or_else(|| hash(text));
-    format!("Hash_{key:016X}")
+    format!("Hash_{:016X}", numeric_id(text))
 }

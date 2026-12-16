@@ -363,6 +363,7 @@ pub(crate) fn snapshot(
             manual: input.state.manual_60 != 0 && input.events.intent_51 == 0,
             offboard_air: state == 501,
             running_out: input.animation.running_out_160 != 0,
+            ground_mount: processed.flags_2488 & 0x8000_0000 != 0,
             footplant: state == 601,
             handplant: state == 600,
             hippy_jump: input.events.hippy_jump_322 != 0,

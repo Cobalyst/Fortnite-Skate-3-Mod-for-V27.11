@@ -27,9 +27,15 @@ fn reason_name(index: usize) -> &'static str {
         6 => "landing speed",
         7 => "vehicle",
         8 => "grind landing speed",
+        15 => "falling upside down",
         18 => "squashed",
         19 => "leaning",
         21 => "body flip / no-foot trick",
+        26 => "very high fall",
+        30 => "on foot: hit a wall",
+        31 => "on foot: bad landing",
+        32 => "on foot: pushed out of place",
+        33 => "on foot: landing speed",
         _ => "other",
     }
 }
@@ -112,6 +118,21 @@ impl Wipeout {
     }
 }
 
+/// (Fortnite mod) The high fall key on "auto bail". Skate 3 ends a very high fall in
+/// the air only on foot (82D2FFF8, reason 26: 1.9 s without a landing in sight). This is the same rule for the
+/// board, from the top of the flight on. The trajectory selector sees about 50 m down, so it starts with falls
+/// of about 70 m; everything lower is untouched.
+fn check_high_fall(skater: &mut super::SkaterRuntime) {
+    use skate_core::player::offboard::biped_air::recovered::post::LONG_FALL_SECONDS;
+    if !crate::options::HIGH_FALL_STAY.load(std::sync::atomic::Ordering::Relaxed)
+        && skater.air_state.reached_apex
+        && !skater.trajectory.selector.valid()
+        && skater.player_input.processed.state_timer_2664 > LONG_FALL_SECONDS
+    {
+        skater.wipeout.state.request(26, 0.0);
+    }
+}
+
 ///Player postphysics82BD83E0 follows contact/error publication with the
 ///selected state's check, before FootIK sees that tick's wipeout request.
 pub(super) fn check_after_physics(
@@ -167,7 +188,11 @@ pub(super) fn check_after_physics(
         PhysicalStateId::GroundAnimation => {
             skater.wipeout.check_ground_animation(&observations, 1.0)
         }
-        PhysicalStateId::PhysicsAir => skater.wipeout.check_air(&observations, false),
+        PhysicalStateId::PhysicsAir => {
+            skater.wipeout.check_air(&observations, false)?;
+            check_high_fall(skater);
+            Ok(())
+        }
         _ => Ok(()), //Other concrete states dispatch their own postphysics check.
     }
 }

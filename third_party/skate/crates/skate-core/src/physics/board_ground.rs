@@ -47,6 +47,9 @@ pub struct WheelLineState {
     pub normals: [Vector3; 4],
     pub distances: [f32; 4],
     pub physics_surfaces: [u32; 4],
+    /// Fortnite mod: the complete surface tag (audio | physics << 7 | pattern << 12) under each
+    /// wheel, for the sounds (CollisionInfo+720.. / +748..). None: no ground there.
+    pub surface_tags: [Option<u32>; 4],
     pub minimum_distance: f32,
 }
 impl Default for WheelLineState {
@@ -56,6 +59,7 @@ impl Default for WheelLineState {
             normals: [UP; 4],
             distances: [0.0; 4],
             physics_surfaces: [0; 4],
+            surface_tags: [None; 4],
             minimum_distance: 0.0,
         }
     }
@@ -67,6 +71,7 @@ impl WheelLineState {
         self.minimum_distance = WHEEL_LINE_LENGTH;
         for (i, hit) in hits.into_iter().enumerate() {
             self.physics_surfaces[i] = 0;
+            self.surface_tags[i] = None;
             if let Some(hit) = hit {
                 let distance = hit.fraction * WHEEL_LINE_LENGTH;
                 self.minimum_distance = if distance - self.minimum_distance >= -0.0 {
@@ -77,6 +82,7 @@ impl WheelLineState {
                 self.normals[i] = hit.normal;
                 self.distances[i] = distance;
                 self.physics_surfaces[i] = (hit.surface_tag >> 7) & 31;
+                self.surface_tags[i] = Some(hit.surface_tag);
             }
         }
     }
@@ -123,6 +129,9 @@ pub struct BoardGroundState {
     /// Angular drag: S3 postphysics82C08634 writes wheel inertia+36;
     /// paired S2 postphysics82B372E0 names this mAngularDrag.
     pub wheel_angular_drag: [f32; 4],
+    /// Fortnite mod: the complete surface tag of each part's contact (wheels: their line query),
+    /// for the sounds. Last report wins, as for the physics surface.
+    pub surface_tags: [Option<u32>; BODY_COUNT],
 }
 impl Default for BoardGroundState {
     fn default() -> Self {
@@ -139,6 +148,7 @@ impl Default for BoardGroundState {
             collision_flags: 0,
             valid_wheel_normals: [false; 4], part_contact_count: 0,
             wheel_contact_count: 0, time_without_wheel_contact: 0.0, wheel_angular_drag: [0.0; 4],
+            surface_tags: [None; BODY_COUNT],
         }
     }
 }
@@ -187,6 +197,8 @@ impl BoardGroundState {
         let mut maximum_projection = -1.0;
         let mut surfaces = [0; BODY_COUNT];
         surfaces[..4].copy_from_slice(&lines.physics_surfaces);
+        self.surface_tags = [None; BODY_COUNT];
+        self.surface_tags[..4].copy_from_slice(&lines.surface_tags);
         for report in reports {
             assert_eq!(report.other, CollisionBody::StaticWorld,
                 "dynamic object contact classification needs its recovered owner");
@@ -214,6 +226,7 @@ impl BoardGroundState {
             }
             if i >= 4 {
                 surfaces[i] = surface; //82C081B4..81E0, last report wins.
+                self.surface_tags[i] = Some(u32::from(report.other_surface));
             }
             let contact = &mut self.parts[i];
             if !contact.in_contact || report.normal.y > contact.normal.y {

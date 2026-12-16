@@ -746,6 +746,28 @@ pub extern "C" fn sk_step(engine: *mut Engine, _dt: f32, pad: *const SkPad, out:
     })
 }
 
+/// A launch pad, bouncer or the like pushes the skater on the next tick. `velocity` (Unreal cm/s) replaces the
+/// skater's own speed on the axes in `replace` (bit 0: horizontal, bit 1: vertical) and adds to it on the
+/// others. `gravity` (cm/s², positive) is the one the launcher was made for: its speed is scaled so that the
+/// skater flies the same path under Skate 3's gravity. Does nothing while no skater is active.
+#[unsafe(no_mangle)]
+pub extern "C" fn sk_launch(engine: *mut Engine, velocity: *const f32, replace: u32, gravity: f32) -> bool {
+    guard(false, || {
+        let Some(e) = (unsafe { engine.as_ref() }) else {
+            return false;
+        };
+        if velocity.is_null() {
+            return false;
+        }
+        let v = unsafe { [*velocity, *velocity.add(1), *velocity.add(2)] };
+        if !v.iter().all(|v| v.is_finite()) || !gravity.is_finite() {
+            set_error("sk_launch: the speed is not a number");
+            return false;
+        }
+        e.jobs.send(sim::Job::Launch(v, [replace & 1 != 0, replace & 2 != 0], gravity)).is_ok()
+    })
+}
+
 /// Stops simulating and drops held input (leaving skate mode). The session stays loaded.
 #[unsafe(no_mangle)]
 pub extern "C" fn sk_suspend(engine: *mut Engine) -> bool {
@@ -755,6 +777,26 @@ pub extern "C" fn sk_suspend(engine: *mut Engine) -> bool {
         };
         e.jobs.send(sim::Job::Suspend).is_ok()
     })
+}
+
+/// The mod's reset key: the spare session (loaded in the background after the first one) takes over at the
+/// same spot, standing still on the board. Nothing the physics, animation or tricks had built up stays; the
+/// ground, the placed props and the session marker do. sk_resets counts up when it is done: at once, or
+/// when the spare has loaded (the skater keeps skating on the old session until then).
+#[unsafe(no_mangle)]
+pub extern "C" fn sk_reset(engine: *mut Engine) -> bool {
+    guard(false, || {
+        let Some(e) = (unsafe { engine.as_ref() }) else {
+            return false;
+        };
+        e.jobs.send(sim::Job::Reset).is_ok()
+    })
+}
+
+/// How many fresh sessions have taken over so far (sk_reset, or a rebuild after the physics failed).
+#[unsafe(no_mangle)]
+pub extern "C" fn sk_resets(engine: *const Engine) -> u32 {
+    guard(0, || unsafe { engine.as_ref() }.map_or(0, |e| e.shared.lock().unwrap().resets))
 }
 
 /// Freezes (paused = true) or resumes the active skater in place; the pose and momentum are kept.
@@ -825,6 +867,30 @@ pub extern "C" fn sk_get_audio(engine: *const Engine, out: *mut SkAudio) -> bool
         return false;
     };
     *out = e.audio;
+    true
+}
+
+/// Where the values of SkSound go (block, size, offset); the count, 0 before the first tick.
+#[unsafe(no_mangle)]
+pub extern "C" fn sk_sound_layout(out: *mut skate_host::audio_output::SoundSlot, max: u32) -> u32 {
+    let slots = skate_host::audio_output::sound_layout();
+    if !out.is_null() {
+        let n = slots.len().min(max as usize);
+        unsafe { std::ptr::copy_nonoverlapping(slots.as_ptr(), out, n) };
+    }
+    slots.len() as u32
+}
+
+/// The oldest tick of sound input not taken yet; false when there are none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sk_pop_sound(engine: *mut Engine, out: *mut skate_host::audio_output::SoundFrame) -> bool {
+    let (Some(e), Some(out)) = (unsafe { engine.as_mut() }, unsafe { out.as_mut() }) else {
+        return false;
+    };
+    let Some(frame) = e.shared.lock().unwrap().sound.pop_front() else {
+        return false;
+    };
+    *out = frame;
     true
 }
 
@@ -941,6 +1007,10 @@ pub extern "C" fn sk_set_option(name: *const c_char, value: i32) -> bool {
         }
         "multi_body_flips" => {
             skate_host::options::MULTI_BODY_FLIPS.store(value != 0, std::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        "high_fall_stay" => {
+            skate_host::options::HIGH_FALL_STAY.store(value != 0, std::sync::atomic::Ordering::Relaxed);
             true
         }
         _ => false,

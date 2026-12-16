@@ -59,6 +59,11 @@ namespace DropperWorld
     // another placed object's box (oriented boxes). Ignore: objects left out (its own group).
     bool OverlapsOthers(int Handle, const std::vector<int>& Ignore, double InsetCm);
     void RemoveAll();
+    // The world the objects are in is closing (the match is over, the replay is closed) and takes them with it: they
+    // are forgotten. Their actors are not touched, the game is destroying them.
+    void Forget();
+    // The object's actor is still in the world. (A replay that jumps destroys what is in its world and builds it again.)
+    bool IsShown(int Handle);
     const Placed* Get(int Handle);
     const std::vector<Placed>& All();
 

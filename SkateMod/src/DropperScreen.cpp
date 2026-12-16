@@ -2104,7 +2104,7 @@ namespace DropperScreen
             GroupPaintStep();
             if (N)
             {
-                // which buttons the dropper got (diagnostics: 2026-10-10 "L1 does nothing")
+                // which buttons the dropper got (diagnostics)
                 std::string Line = "[dropper] state " + std::to_string(State) + (bQOpen ? " (properties)" : "") + " events";
                 bool bAny = false;
                 for (int i = 0; i < N; i++)
@@ -2170,5 +2170,19 @@ namespace DropperScreen
     {
         if (bOpen) return;
         DropperWorld::RemoveAll();
+    }
+
+    void Forget()
+    {
+        DropperWorld::Forget();
+        History.clear();   // no undo into a world that is gone
+        HistoryIx = 0;
+        if (!bOpen) return;
+        // as Exit, without its sound: with no objects and no snapshots left this only closes the screen
+        if (DropperEditor::Held()) CancelHeld();
+        RemovePreview();
+        SetStateTo(0);
+        Close();
+        bClosed = false;
     }
 }

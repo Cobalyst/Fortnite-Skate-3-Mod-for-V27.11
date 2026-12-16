@@ -15,6 +15,8 @@ struct SkateShare
     float    Yaw;
     float    VelX, VelY, VelZ;  // board velocity, cm/s (exit momentum)
     uint64_t TimeMs;          // GetTickCount64() of the last write
+    uint32_t SeenTeleports;   // the last of the server's teleports (LauncherShare) the skater has followed
+    volatile LONG EmoteStops; // goes up with every request to end the emotes (read on its own, outside Sequence)
 };
 
 // Both processes map the same named block (Local\ = this Windows session only).
@@ -30,7 +32,11 @@ inline SkateShare* OpenSkateShare()
     return Share;
 }
 
-inline void WriteSkateShare(bool bSkating, double X, double Y, double Z, float Yaw, const float* Vel)
+// Client: end this player's emotes on the server as well. Server: how often that was asked so far.
+inline void AskEmoteStop() { if (SkateShare* S = OpenSkateShare()) InterlockedIncrement(&S->EmoteStops); }
+inline LONG EmoteStopsAsked() { const SkateShare* S = OpenSkateShare(); return S ? S->EmoteStops : 0; }
+
+inline void WriteSkateShare(bool bSkating, double X, double Y, double Z, float Yaw, const float* Vel, uint32_t SeenTeleports)
 {
     SkateShare* S = OpenSkateShare();
     if (!S) return;
@@ -40,6 +46,7 @@ inline void WriteSkateShare(bool bSkating, double X, double Y, double Z, float Y
     S->Yaw = Yaw;
     S->VelX = Vel[0]; S->VelY = Vel[1]; S->VelZ = Vel[2];
     S->TimeMs = GetTickCount64();
+    S->SeenTeleports = SeenTeleports;
     InterlockedIncrement(&S->Sequence);
 }
 
@@ -57,6 +64,53 @@ inline bool ReadSkateShare(SkateShare& Out)
         Out.Yaw = S->Yaw;
         Out.VelX = S->VelX; Out.VelY = S->VelY; Out.VelZ = S->VelZ;
         Out.TimeMs = S->TimeMs;
+        Out.SeenTeleports = S->SeenTeleports;
+        if (S->Sequence == Before)
+            return Before != 0;
+    }
+    return false;
+}
+
+// Server -> client: launch pads, bouncers and rifts that got hold of the player's pawn on the server while the
+// client's skater is elsewhere in charge (Launchers.h). The counters only go up; the client acts on the newest.
+struct LauncherShare
+{
+    volatile LONG Sequence;     // odd while the server is writing
+    uint32_t Launches;
+    double   LaunchX, LaunchY, LaunchZ;   // cm/s
+    uint32_t LaunchReplace;     // bit 0: replaces the horizontal speed, bit 1: the vertical one (else added)
+    uint32_t Teleports;
+    double   ToX, ToY, ToZ;     // where the pawn was teleported to (capsule centre), cm
+    uint64_t LaunchMs, TeleportMs;        // GetTickCount64()
+};
+
+inline LauncherShare* OpenLauncherShare()
+{
+    static LauncherShare* Share = nullptr;
+    if (!Share)
+    {
+        HANDLE Mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(LauncherShare), L"Local\\FortniteSkateModLaunchers");
+        if (Mapping)
+            Share = static_cast<LauncherShare*>(MapViewOfFile(Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LauncherShare)));
+    }
+    return Share;
+}
+
+// Consistent copy. False if nothing was published yet (or the server is in the middle of it: ask again).
+inline bool ReadLauncherShare(LauncherShare& Out)
+{
+    const LauncherShare* S = OpenLauncherShare();
+    if (!S) return false;
+    for (int Try = 0; Try < 8; Try++)
+    {
+        const LONG Before = S->Sequence;
+        if (Before & 1) continue;
+        Out.Launches = S->Launches;
+        Out.LaunchX = S->LaunchX; Out.LaunchY = S->LaunchY; Out.LaunchZ = S->LaunchZ;
+        Out.LaunchReplace = S->LaunchReplace;
+        Out.Teleports = S->Teleports;
+        Out.ToX = S->ToX; Out.ToY = S->ToY; Out.ToZ = S->ToZ;
+        Out.LaunchMs = S->LaunchMs; Out.TeleportMs = S->TeleportMs;
         if (S->Sequence == Before)
             return Before != 0;
     }

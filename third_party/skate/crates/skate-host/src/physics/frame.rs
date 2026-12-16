@@ -124,6 +124,7 @@ pub(super) fn advance(
         player_state::complete_post_input(physics, skater)?;
     } else {
         player_state::post_input_and_select(physics, skater)?;
+        player_state::apply_launch(physics, skater)?;
     }
     let state_after_selection = skater.player_state.current();
     super::offboard_audit_trace::stage(tick, "selected", physics, skater, controls);

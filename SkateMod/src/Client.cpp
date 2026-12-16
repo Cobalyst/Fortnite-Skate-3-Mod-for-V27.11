@@ -19,6 +19,9 @@
 #include "DropperInput.h"
 #include "XInputFix.h"
 #include "RawInputGuard.h"
+#include "ReplayTrack.h"
+#include "OutfitPhysics.h"
+#include "Launchers.h"
 
 #include <psapi.h>
 #include <algorithm>
@@ -53,7 +56,7 @@ namespace
         // Loading runs while a match starts (the battle bus): keep it from competing with the game.
         // Background mode lowers this thread's disk and memory priority too, not only its CPU
         // priority: at normal disk priority the ~13 s load starved the sounds Fortnite streams
-        // from disk at that moment (battle bus engine, the bus jump's skydive wind; 2026-10-09).
+        // from disk at that moment (battle bus engine, the bus jump's skydive wind).
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         SetEnvironmentVariableA("SKATEMOD_LOG_DIR", ModPath("Logs").c_str());   // the engine writes skate_engine.log there
@@ -72,7 +75,8 @@ namespace
         Api.SetOption           = (sk_set_option_fn)GetProcAddress(Dll, "sk_set_option");
         Api.GetPadDebug         = (sk_get_pad_debug_fn)GetProcAddress(Dll, "sk_get_pad_debug");
         Api.GetCameraDebug      = (sk_get_camera_debug_fn)GetProcAddress(Dll, "sk_get_camera_debug");
-        Api.GetAudio            = (sk_get_audio_fn)GetProcAddress(Dll, "sk_get_audio");
+        Api.SoundLayout         = (sk_sound_layout_fn)GetProcAddress(Dll, "sk_sound_layout");
+        Api.PopSound            = (sk_pop_sound_fn)GetProcAddress(Dll, "sk_pop_sound");
         Api.BoneCount           = (sk_bone_count_fn)GetProcAddress(Dll, "sk_bone_count");
         Api.BoneName            = (sk_bone_name_fn)GetProcAddress(Dll, "sk_bone_name");
         Api.BoneBind            = (sk_bone_bind_fn)GetProcAddress(Dll, "sk_bone_bind");
@@ -84,6 +88,9 @@ namespace
         Api.SetDmos             = (sk_set_dmos_fn)GetProcAddress(Dll, "sk_set_dmos");
         Api.GetDmoPoses         = (sk_get_dmo_poses_fn)GetProcAddress(Dll, "sk_get_dmo_poses");
         Api.UprightDmo          = (sk_upright_dmo_fn)GetProcAddress(Dll, "sk_upright_dmo");
+        Api.Reset               = (sk_reset_fn)GetProcAddress(Dll, "sk_reset");
+        Api.Resets              = (sk_resets_fn)GetProcAddress(Dll, "sk_resets");
+        Api.Launch              = (sk_launch_fn)GetProcAddress(Dll, "sk_launch");
         if (!Api.Create || !Api.SetCollision || !Api.CollisionGeneration || !Api.Activate || !Api.Step || !Api.Suspend || !Api.LastError ||
             !Api.BoneCount || !Api.BoneName || !Api.BoneBind || !Api.GetBones || !Api.GetHud || !Api.PopHudEvent ||
             !Api.BoardPartCount || !Api.BoardPart)
@@ -110,7 +117,8 @@ namespace
         float Ollie = 0;               // seconds left of the scripted ollie flick
         bool  SpaceWasDown = false;
         float Bail = 0;                // seconds left of the held manual-bail combo
-        bool  BailWasDown = false, HomWasDown = false, SwingWasDown = false, FlipsWasDown = false, BoardWasDown = false;
+        bool  BailWasDown = false, HomWasDown = false, SwingWasDown = false, FlipsWasDown = false, BoardWasDown = false,
+              FitWasDown = false, FallsWasDown = false, BailEmotesWasDown = false;
     } Keyboard;
 
     // Hall of Meat (Skate 3's bail mode, without its slow motion): H in skate mode, or
@@ -118,6 +126,9 @@ namespace
     bool bHallOfMeat = false;
     bool bBailControls = true;   // mod_settings bail_controls: arrow keys pick the bail pose
     bool bShowRails = false;     // mod_settings show_rails: draw the grind spots found around the skater
+    // = in skate mode (mod_settings skate_keys_only): the keyboard is for the skate controls only, Fortnite
+    // hears nothing but Esc. Remembered, so it is on again in the next skate session; never outside skate mode.
+    bool bSkateKeysOnly = false;
     void ApplyHallOfMeat()
     {
         if (Api.SetOption) Api.SetOption("hall_of_meat", bHallOfMeat ? 1 : 0);
@@ -131,6 +142,16 @@ namespace
     void ApplyMultiBodyFlips()
     {
         if (Api.SetOption) Api.SetOption("multi_body_flips", bMultiBodyFlips ? 1 : 0);
+    }
+    // Backslash key in skate mode (mod_settings emote_stop_on_bail): a bail ends the emote, or it keeps playing.
+    bool bEmoteStopOnBail = true;
+    // [ in skate mode (mod_settings high_fall_stay): on a very high fall the skater either stays on until it touches
+    // the ground, where the game's own landing rules decide, or goes limp in the air (Skate 3's auto bail).
+    bool bHighFallStay = true;
+    void ApplyHighFalls()
+    {
+        if (Api.SetOption && !Api.SetOption("high_fall_stay", bHighFallStay ? 1 : 0))
+            Log("[falls] this skate_engine.dll does not know the high fall option (rebuild it)");
     }
     void SaveSetting(const char* Key, int Value);
 
@@ -184,6 +205,8 @@ namespace
         }
         static int AppliedFlips = -1;
         if (Api.SetOption && AppliedFlips != int(bMultiBodyFlips)) { ApplyMultiBodyFlips(); AppliedFlips = int(bMultiBodyFlips); }
+        static int AppliedFalls = -1;
+        if (Api.SetOption && AppliedFalls != int(bHighFallStay)) { ApplyHighFalls(); AppliedFalls = int(bHighFallStay); }
         // Bails (Skate 3 wipeout controls). Any state while wiping out is a "Wipeout..." state.
         const bool bBailing = std::string_view(State).find("Wipeout") != std::string_view::npos;
         const bool Space = Key(KB::Ollie);
@@ -228,6 +251,43 @@ namespace
             Log("Board graphic: %s", bWrap ? "Fortnite wrap" : "Skate 3");
         }
         Keyboard.BoardWasDown = BoardKey;
+        // 8: how the character's body fits Skate 3's skeleton (only what is shown changes).
+        const bool FitKey = Key(KB::BodyFit);
+        if (FitKey && !Keyboard.FitWasDown)
+        {
+            const int Mode = (Avatar::BodyFit() + 1) % Avatar::FitModes;
+            Avatar::SetBodyFit(Mode);
+            SaveSetting("body_fit", Mode);
+            wchar_t Text[64];
+            if (Mode == Avatar::FitEvenScale)
+                swprintf_s(Text, L"BODY: EVEN SCALE TO SKATE 3 HEIGHT (X%.2f)", double(Avatar::EvenScale()));
+            else
+                wcscpy_s(Text, Mode == Avatar::FitFortnite ? L"BODY: EXACT FORTNITE SIZE" : L"BODY: SKATE 3 SHAPE");
+            Hud::Notice(Text);
+            Log("Body fit: %s (even scale x%.3f)", Mode == Avatar::FitEvenScale ? "even scale" : Mode == Avatar::FitFortnite ? "Fortnite size" : "Skate 3 shape",
+                double(Avatar::EvenScale()));
+        }
+        Keyboard.FitWasDown = FitKey;
+        // [: very high falls, stay on until the ground or bail in the air.
+        const bool FallsKey = Key(KB::HighFalls);
+        if (FallsKey && !Keyboard.FallsWasDown)
+        {
+            bHighFallStay = !bHighFallStay;  // applied above, next frame
+            SaveSetting("high_fall_stay", bHighFallStay ? 1 : 0);
+            Hud::Notice(bHighFallStay ? L"HIGH FALLS: STAY ON UNTIL THE GROUND" : L"HIGH FALLS: AUTO BAIL IN THE AIR");
+            Log("[falls] very high falls: %s", bHighFallStay ? "stay on until the ground" : "auto bail in the air");
+        }
+        Keyboard.FallsWasDown = FallsKey;
+        // Backslash: emotes end when the skater bails, or keep playing.
+        const bool BailEmotesKey = Key(KB::BailEmotes);
+        if (BailEmotesKey && !Keyboard.BailEmotesWasDown)
+        {
+            bEmoteStopOnBail = !bEmoteStopOnBail;
+            SaveSetting("emote_stop_on_bail", bEmoteStopOnBail ? 1 : 0);
+            Hud::Notice(bEmoteStopOnBail ? L"EMOTES WHEN YOU BAIL: STOP" : L"EMOTES WHEN YOU BAIL: KEEP PLAYING");
+            Log("[emote] when bailing: %s", bEmoteStopOnBail ? "stop" : "keep playing");
+        }
+        Keyboard.BailEmotesWasDown = BailEmotesKey;
         // G: smack with the board (Skate 3 Shove, board-in-hand version when carrying it).
         const bool SwingKey = Key(KB::BoardSwing);
         if (SwingKey && !Keyboard.SwingWasDown && Api.SetOption)
@@ -288,7 +348,7 @@ namespace
             if (Key(KB::Forward))  Pad.buttons |= SK_PAD_A;   // push
             if (Key(KB::Backward)) Pad.buttons |= SK_PAD_X;   // brake
         }
-        // Every pad button has its own key too (KeyBinds.h; remap in game with F8).
+        // Every pad button has its own key too (KeyBinds.h; remap in game with the - key).
         if (Key(KB::ButtonA))     Pad.buttons |= SK_PAD_A;
         if (Key(KB::ButtonX))     Pad.buttons |= SK_PAD_X;
         if (Key(KB::ButtonB))     Pad.buttons |= SK_PAD_B;
@@ -352,6 +412,7 @@ namespace
             int Value = 0;
             if (!(L >> Key >> Value)) continue;
             if (Key == "solid_walls") Sampler.bSolidWalls = Value != 0;
+            if (Key == "ground_repair") Sampler.bGroundRepair = Value != 0;
             if (Key == "hall_of_meat") bHallOfMeat = Value != 0;
             if (Key == "multi_body_flips") bMultiBodyFlips = Value != 0;
             if (Key == "gesture_up" && Value >= 0 && Value < 37) Gestures[0] = Value;
@@ -363,9 +424,15 @@ namespace
             if (Key == "xray") Hud::SetXray(Value != 0);
             if (Key == "board_wrap") Avatar::SetBoardWrap(nullptr, Value != 0);
             if (Key == "board_wrap_material") Avatar::SetWrapMaterialMode(Value != 0);
+            if (Key == "body_fit") Avatar::SetBodyFit(Value);
+            if (Key == "fortnite_physics") Avatar::SetOutfitPhysics(Value != 0);
+            if (Key == "skate_keys_only") bSkateKeysOnly = Value != 0;
+            if (Key == "high_fall_stay") bHighFallStay = Value != 0;
+            if (Key == "emote_stop_on_bail") bEmoteStopOnBail = Value != 0;
             if (Key == "wrap_survey" && Value) Avatar::RequestWrapSurvey();
         }
-        Log("Settings: solid walls %s, hall of meat %s", Sampler.bSolidWalls ? "on" : "off", bHallOfMeat ? "on" : "off");
+        Log("Settings: solid walls %s, ground repair %s, hall of meat %s", Sampler.bSolidWalls ? "on" : "off", Sampler.bGroundRepair ? "on" : "off",
+            bHallOfMeat ? "on" : "off");
         ApplyHallOfMeat();
     }
 
@@ -527,13 +594,14 @@ namespace
         }
     }
 
-    void SendPatch(const char* Why)
+    // False when there is no ground in it (nothing is sent then).
+    bool SendPatch(const char* Why)
     {
         Sampler.BuildTriangles(Triangles);
         if (Triangles.empty())
         {
             Log("Collision patch (%s) is empty: nothing below the skater?", Why);
-            return;
+            return false;
         }
         Sampler.BuildRails(RailPoints, RailLengths);
         static int Patches = 0;
@@ -563,6 +631,46 @@ namespace
             Log("SetCollision failed: %s", Api.LastError());
         else if (!DropperSurfaces.empty() && DropperLogged++ < 20)
             Log("[dropper] %zu object triangles in the collision patch", DropperSurfaces.size());
+        return bOk;
+    }
+
+    // A rift (or anything else Fortnite teleports the player with) takes the skater along: the ground there is
+    // scanned first, then the skater is put there the way skate mode starts, with the speed it had.
+    struct
+    {
+        bool bOn = false;
+        uint32_t Id = 0;
+        FVector Feet{};
+        uint64_t Generation = 0;
+        float Waited = 0;
+    } Rift;
+
+    // True in the frame the skater arrives.
+    bool TickTeleport(ACharacter* Character, float Dt)
+    {
+        FVector To{};
+        uint32_t Id = 0;
+        if (Launchers::TakeTeleport(To, Id))
+        {
+            Rift = { true, Id, FVector{ To.X, To.Y, To.Z - HalfHeight }, Api.CollisionGeneration(Engine), 0.f };
+            Sampler.Begin(Rift.Feet);
+            Sampler.Step(Character, 1 << 30);
+            if (!SendPatch("teleport")) Rift.Waited = 1.f;   // no ground within reach: nothing to wait for
+        }
+        else if (!Rift.bOn) return false;
+        else Rift.Waited += Dt;
+        // Until the engine has the new ground. (A patch sent before it may come in first: hence the least time.)
+        if (Rift.Waited < 0.05f || (Rift.Waited < 0.3f && Api.CollisionGeneration(Engine) == Rift.Generation)) return false;
+        Rift.bOn = false;
+        const float At[3] = { float(Rift.Feet.X), float(Rift.Feet.Y), float(Rift.Feet.Z) };
+        const float Speed[3] = { Sk.velocity[0], Sk.velocity[1], Sk.velocity[2] };
+        const std::string Was = Sk.state;
+        const bool bOk = Api.Activate(Engine, At, Sk.yaw, Speed, &Sk);
+        Launchers::Arrived(Rift.Id);
+        if (!bOk) Log("[launch] the skater could not follow the teleport: %s", Api.LastError());
+        else Log("[launch] the skater followed the teleport to (%.0f, %.0f, %.0f): %s before, %s now, %.0f cm/s along, %.0f up",
+                 At[0], At[1], At[2], Was.c_str(), Sk.state, std::sqrt(Speed[0] * Speed[0] + Speed[1] * Speed[1]), Speed[2]);
+        return bOk;
     }
 
     // The held item (pickaxe, gun...) stays equipped and usable while skating, just invisible.
@@ -608,6 +716,14 @@ namespace
     }
 
     EmoteHold::Hold ClientEmotes;  // non-traversal emotes while skating (EmoteHold.h)
+    bool bSaidEmoteKey = false;   // the first emote of a skate session names the key that ends it
+    ULONGLONG EmoteStopAt = 0;    // when the emotes were last ended here (TickEmoteKey looks after the animation)
+    void StopEmotes(ACharacter* Character, const char* Why)
+    {
+        EmoteHold::Stop(Character, "client", Why);
+        AskEmoteStop();           // the server ends its copy
+        EmoteStopAt = GetTickCount64();
+    }
 
     // Skate 3's object dropper (LB + B in the session marker menu while skating).
     int DropperLoad = 0;   // 0 not tried, 1 loaded, -1 failed
@@ -646,7 +762,9 @@ namespace
                 if (bKeepMomentum)
                 {
                     Move->Velocity = Velocity;
+                    Launchers::Mine(true);
                     Skater->LaunchCharacter(Velocity, true, true);
+                    Launchers::Mine(false);
                 }
             }
             Log("Skate mode OFF (%s). Exit velocity (%.0f, %.0f, %.0f) cm/s", Why,
@@ -658,6 +776,7 @@ namespace
         }
         if (State == EState::Skating)
         {
+            ReplayTrack::EndSession();
             Avatar::End(Skater);
             Hud::Stop();
             Audio::Stop();
@@ -665,9 +784,10 @@ namespace
             EmoteHold::Release(GetLocalController(UWorld::GetWorld()), ClientEmotes, "client");
             ShowHeldItem(Skater != nullptr);
             const FVector At = Skater ? Skater->K2_GetActorLocation() : Placed;
-            WriteSkateShare(false, At.X, At.Y, At.Z, FacingYaw, Sk.velocity);
+            WriteSkateShare(false, At.X, At.Y, At.Z, FacingYaw, Sk.velocity, Launchers::LastArrived());
         }
         bSkatingNow = false;
+        Rift.bOn = false;
         if (bBlockedMoveInput)
         {
             // Always undo, even if the character is gone: the controller outlives it.
@@ -760,6 +880,7 @@ namespace
         bSkatingNow = true;
         FacingYaw = StartYaw;
         bPlaced = false;
+        Launchers::Forget();
         // Fortnite's own movement input (WASD) would cancel emotes; skate controls read the keys directly.
         if (PC)
         {
@@ -769,10 +890,13 @@ namespace
         }
         LoadModSettings();
         Hud::Start();
-        Audio::Start();
+        if (bSkateKeysOnly)
+            Hud::Notice((L"KEYBOARD: SKATE CONTROLS ONLY (" + KeyBinds::NameOf(KeyBinds::SkateKeysOnly) + L" TO CHANGE)").c_str(), 4.f);
+        Audio::Start(Engine);
         SkateCamera::Begin(UWorld::GetWorld(), PC);
         if (!Avatar::Begin(Character))
             Log("Skater animation unavailable; skating with Fortnite's own animation");
+        bSaidEmoteKey = false;
         Log("Skate mode ON at (%.0f, %.0f, %.0f) yaw %.0f", At.X, At.Y, At.Z, StartYaw);
 
     }
@@ -934,7 +1058,7 @@ namespace
     }
 
     // Once a minute while skating: what the game holds, to find what piles up over a long session
-    // (reported: FPS falls steadily the longer skate mode runs). One pass over GObjects
+    // (FPS fell steadily the longer skate mode ran). One pass over GObjects
     // (pointer compares only), a few milliseconds once a minute.
     void LogHealth(UWorld* World, float Dt, bool bSkating)
     {
@@ -994,7 +1118,7 @@ namespace
         K32GetProcessMemoryInfo(GetCurrentProcess(), &Mem, sizeof(Mem));
         MEMORYSTATUSEX Ram{ sizeof(Ram) };
         GlobalMemoryStatusEx(&Ram);
-        const Audio::Stats Snd = Audio::GetStats();
+        const SkaterSound::Stats Snd = SkaterSound::TakeStats();
         const ModFrameCost Mod = TakeModFrameCost();
         const std::string TopCalls = TakeTopGameCalls(12, Mod.Frames);
         // A fixed amount of arithmetic, timed: if it takes longer as the session goes on, the CPU
@@ -1005,10 +1129,10 @@ namespace
         for (int i = 1; i < 2000000; i++) Acc = Acc * 1.0000001 + 1.0 / double(i);
         QueryPerformanceCounter(&P1);
         Log("[health] %s: %.0f fps over the last minute (game clock: %.0f, slowest second %d), the mod's share %.2f ms a frame (HUD %.2f, worst %.1f), %.0f game calls a frame | %d live objects (%d slots), %d actors in the level | dynamic materials %d, textures %d, "
-            "procedural meshes %d, skeletal meshes %d, pose meshes %d, audio %d, niagara %d, decals %d | skate sound: %d voices, %d modules, %d classes, %d one-shots | "
+            "procedural meshes %d, skeletal meshes %d, pose meshes %d, audio %d, niagara %d, decals %d | skate sound: %s, %d updates, %.1f%% of one core, slowest step %.1f ms, %d gaps, %d restarts | "
             "game %.1f GB, system RAM %lu%% | scan %.1f ms",
             bSkating ? "skating" : "not skating", Frames / FrameTime, WorldFrames / FrameTime, SlowestSecond == (1 << 30) ? 0 : SlowestSecond, Mod.Frames ? Mod.TotalMs / double(Mod.Frames) : 0.0, Mod.Frames ? Mod.HudMs / double(Mod.Frames) : 0.0, Mod.WorstMs,
-            Mod.Frames ? double(Mod.GameCalls) / double(Mod.Frames) : 0.0, Live, N, Actors, NMid, NTex, NProc, NSkin, NPose, NSound, NNiagara, NDecal, Snd.Voices, Snd.Modules, Snd.Classes, Snd.OneShots,
+            Mod.Frames ? double(Mod.GameCalls) / double(Mod.Frames) : 0.0, Live, N, Actors, NMid, NTex, NProc, NSkin, NPose, NSound, NNiagara, NDecal, Snd.bRunning ? "on" : "off", Snd.Updates, double(Snd.Busy) * 100.0, double(Snd.WorstMs), Snd.Gaps, Snd.Restarts,
             double(Mem.WorkingSetSize) / 1073741824.0, Ram.dwMemoryLoad, Ms(A, B));
         double PadCall = 0, PadWait = 0;
         XInputFix::TakeStats(PadCall, PadWait);
@@ -1056,6 +1180,11 @@ namespace
             }
         }
 
+        // Rifts, launch pads, bouncers (Launchers.h). Not while the object dropper holds the skater.
+        const bool bArrived = TickTeleport(Character, Dt);
+        if (DropperScreen::IsOpen()) Launchers::Forget();
+        else Launchers::Ride(Character, Sk, Dt);
+
         const float Before[3] = { Sk.position[0], Sk.position[1], Sk.position[2] };
         const float SpeedBefore = std::sqrt(Sk.velocity[0] * Sk.velocity[0] + Sk.velocity[1] * Sk.velocity[1] + Sk.velocity[2] * Sk.velocity[2]);
         LARGE_INTEGER S0, S1, S2, S3;
@@ -1082,6 +1211,10 @@ namespace
             {
                 const bool InAir = Now.find("Air") != std::string::npos, WasAir = LastState.find("Air") != std::string::npos;
                 if (InAir && !WasAir) Air.Reset();
+                // Any state of a bail is a "Wipeout..." state: at its start the emote ends (or keeps playing: backslash key).
+                if (bEmoteStopOnBail && Now.find("Wipeout") != std::string::npos && LastState.find("Wipeout") == std::string::npos &&
+                    EmoteHold::Running(Character))
+                    StopEmotes(Character, "bail");
                 if (Now == "WipeoutGround")
                     Log("[bail] from %s: air %.2f s, last trick flick %.2f s before (max %.2f), grab Z %.2f s / C %.2f s, Shift %.2f s, Ctrl %.2f s, speed %.0f cm/s",
                         LastState.c_str(), Air.Seconds, Air.LastFlickAgo, Air.MaxFlick, Air.GrabL, Air.GrabR, Air.Lb, Air.Rb,
@@ -1102,11 +1235,17 @@ namespace
         const FVector NewLocation{ Sk.position[0], Sk.position[1], Sk.position[2] + HalfHeight };
         const FRotator NewRotation{ 0.0, FacingYaw, 0.0 };
         QueryPerformanceCounter(&S2);
-        Character->K2_SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, true);
+        // With the outfit physics on, the ride is a normal move: Unreal tells cloth and swinging bones to ignore
+        // a move marked as a teleport, and every move used to be one. Only a real jump (the session marker,
+        // a glitch throwing the skater far in one frame) still is.
+        const float Jx = Sk.position[0] - Before[0], Jy = Sk.position[1] - Before[1], Jz = Sk.position[2] - Before[2];
+        const float Jumped = std::sqrt(Jx * Jx + Jy * Jy + Jz * Jz);
+        const bool bTeleport = bArrived || !Avatar::OutfitPhysicsOn() || Jumped > 1000.f || (Jumped > 300.f && Jumped > SpeedBefore * Dt * 3.f + 200.f);
+        Character->K2_SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, bTeleport);
         QueryPerformanceCounter(&S3);
         Placed = NewLocation;
         bPlaced = true;
-        WriteSkateShare(true, NewLocation.X, NewLocation.Y, NewLocation.Z, FacingYaw, Sk.velocity);
+        WriteSkateShare(true, NewLocation.X, NewLocation.Y, NewLocation.Z, FacingYaw, Sk.velocity, Launchers::LastArrived());
         LARGE_INTEGER W1; QueryPerformanceCounter(&W1);
         Stats.MaxKeys = std::max(Stats.MaxKeys, Ms(T0, K1));
         Stats.MaxDropperOpen = std::max(Stats.MaxDropperOpen, Ms(K1, S0));
@@ -1143,18 +1282,34 @@ namespace
         }
         QueryPerformanceCounter(&C1);
         HideHeldItem(Character);
-        EmoteHold::WhileSkating(PC, NewLocation, ClientEmotes, "client");
+        {
+            const int Before = ClientEmotes.Parked;
+            EmoteHold::WhileSkating(PC, NewLocation, ClientEmotes, "client");
+            // The first emote of a skate session: which key ends it.
+            if (ClientEmotes.Parked > Before && !bSaidEmoteKey && KeyBinds::KeyOf(KeyBinds::StopEmote))
+            {
+                bSaidEmoteKey = true;
+                Hud::Notice((L"PRESS " + KeyBinds::NameOf(KeyBinds::StopEmote) + L" TO STOP THE EMOTE").c_str(), 3.f);
+            }
+        }
         QueryPerformanceCounter(&T1);
-        Avatar::Update(Character);
+        if (Avatar::BodyChanged(Character))   // its outfit arrived (or changed) only now: other bones
+        {
+            Log("Avatar: Fortnite gave the character another body: the skater is set up again on it");
+            ReplayTrack::EndSession();        // the recording's bone list changes with it
+            Avatar::End(Character);
+            if (!Avatar::Begin(Character))
+                Log("Skater animation unavailable; skating with Fortnite's own animation");
+        }
+        else Avatar::Update(Character);
         Avatar::TraceTrick(Sk.state, Sk.velocity, Sk.yaw);
+        ReplayTrack::RecordFrame(World, Character, NewLocation, FacingYaw);   // only reads: for Fortnite's replays
         QueryPerformanceCounter(&TA);
         {
             const Hud::Cues C = Hud::TakeCues();
-            SkAudio Skater{};
-            const bool bSkater = Api.GetAudio && Api.GetAudio(Engine, &Skater);
-            Audio::Cues A{ C.Tricks, C.Lines, C.Bails, C.Trick, { C.Spin[0], C.Spin[1], C.Spin[2] }, C.Multiplier,
-                           C.Steps, C.Pushes, C.PushSpeed, C.Fe, C.FeCount, bSkater ? &Skater : nullptr };
-            Audio::Update(Sk, Dt, A);
+            const Audio::Cues A{ C.Multiplier, C.Fe, C.FeCount };
+            Audio::Update(A);               // the screens' sounds; the skater's have their own thread
+            ReplayTrack::RecordSound(A);    // the same sounds for Fortnite's replay
         }
         QueryPerformanceCounter(&T2);
 
@@ -1185,7 +1340,7 @@ namespace
         // skater is heading, and scanned faster. The scan itself is unchanged, and nothing
         // changes going down, in the air, in a bail or on flat ground.
         const bool bClimbing = Sk.velocity[2] > 100.f && std::strstr(Sk.state, "Ground") && !std::strstr(Sk.state, "Wipeout");
-        if (!Sampler.Busy() && Sampler.NeedsRecentre(At, bClimbing ? 150.0 : 300.0))
+        if (!Rift.bOn && !Sampler.Busy() && Sampler.NeedsRecentre(At, bClimbing ? 150.0 : 300.0))   // (a rift: the ground there is on its way)
         {
             // Lead the patch a little in the direction of travel (at most 6 m, so the skater stays
             // well inside the 12 m patch even at very high speed).
@@ -1238,7 +1393,7 @@ namespace
         {
             Log("[perf] %d frames, worst frame %.1f ms | skate update worst %.2f ms (step %.2f [engine %.2f, move %.2f, camera %.2f], pose %.2f, sound %.2f, ground scan %.2f) | %llu physics ticks, %llu collision swaps | worst position jump %.0f cm | moved by something else on %d frames (worst %.0f cm)",
                 Stats.Frames, Stats.MaxDt, Stats.MaxTotal, Stats.MaxStep, Stats.MaxEngine, Stats.MaxMove, Stats.MaxCam, Stats.MaxAvatar, Stats.MaxAudio, Stats.MaxSample,
-                (unsigned long long)(Sk.tick - Stats.FirstTick), (unsigned long long)(Api.CollisionGeneration(Engine) - Stats.FirstGeneration),
+                (unsigned long long)(Sk.tick >= Stats.FirstTick ? Sk.tick - Stats.FirstTick : Sk.tick) /* from 0 again after a reset */, (unsigned long long)(Api.CollisionGeneration(Engine) - Stats.FirstGeneration),
                 Stats.MaxJump, Stats.Moved, Stats.MaxMoved);
             Log("[perf] rest of step (worst): keys %.2f ms, dropper/marker %.2f, prop poses/actions %.2f, server hand-off %.2f",
                 Stats.MaxKeys, Stats.MaxDropperOpen, Stats.MaxProps, Stats.MaxShare);
@@ -1302,6 +1457,97 @@ namespace
     }
 }
 
+namespace
+{
+    // 0: a fresh skate engine, for a glitch that stays. It takes over where the skater is, standing still
+    // (or just waits for the next J). The engine keeps a spare one loaded and loads the next in about a
+    // quarter of a second, so every press works at once (loading one takes 10 to 19 s, and a
+    // press within that time would have to wait for it).
+    void TickReset()
+    {
+        static bool bWasDown = false, bWaiting = false, bSaid = false;
+        static uint32_t Before = 0;
+        static ULONGLONG Started = 0;
+        const bool bKey = KeyBinds::Down(KeyBinds::ResetEngine);
+        const bool bPressed = bKey && !bWasDown;
+        bWasDown = bKey;
+        if (bPressed && !bWaiting)
+        {
+            if (EngineStatus != 2) { Hud::Notice(L"THE SKATE ENGINE IS NOT LOADED YET"); return; }
+            if (!Api.Reset || !Api.Resets)
+            {
+                Hud::Notice(L"THIS SKATE ENGINE CANNOT RESET (OLD SKATE_ENGINE.DLL)");
+                Log("[reset] this skate_engine.dll cannot reset (rebuild it)");
+                return;
+            }
+            Before = Api.Resets(Engine);
+            if (!Api.Reset(Engine)) { Log("[reset] the engine did not take it: %s", Api.LastError()); return; }
+            bWaiting = true;
+            bSaid = false;
+            Started = GetTickCount64();
+            Log("[reset] key pressed (%s, %s)", State == EState::Skating ? "skating" : "not skating", State == EState::Skating ? Sk.state : "-");
+        }
+        if (!bWaiting) return;
+        const ULONGLONG Took = GetTickCount64() - Started;
+        if (Api.Resets(Engine) != Before)
+        {
+            bWaiting = false;
+            Hud::Notice(L"SKATE ENGINE RESET");
+            Log("[reset] a fresh engine took over after %llu ms", Took);
+        }
+        else if (Took > 60000)
+        {
+            bWaiting = false;
+            Hud::Notice(L"THE SKATE ENGINE DID NOT RESET");
+            Log("[reset] no fresh engine after a minute: %s", Api.LastError());
+        }
+        else if (Took > 400 && !bSaid)
+        {
+            bSaid = true;
+            Hud::Notice(L"RESETTING THE SKATE ENGINE...", 60.f);
+        }
+    }
+
+    // ]: ends the emote at once, in skate mode (where walking off does not) and on foot.
+    void TickEmoteKey(ACharacter* Character)
+    {
+        static bool bWasDown = false;
+        const bool bKey = KeyBinds::Down(KeyBinds::StopEmote);
+        if (bKey && !bWasDown && Character)
+        {
+            if (EmoteHold::Running(Character)) { StopEmotes(Character, "key"); Hud::Notice(L"EMOTE STOPPED"); }
+            else AskEmoteStop();   // none here, but the server may still think there is one
+        }
+        bWasDown = bKey;
+        if (!EmoteStopAt) return;
+        // Fortnite's cancel also ends the animation. Should it not, the mod does.
+        if (GetTickCount64() - EmoteStopAt < 300) return;
+        EmoteStopAt = 0;
+        UAnimInstance* Anim = Character && Character->Mesh ? Character->Mesh->GetAnimInstance() : nullptr;
+        UAnimMontage* Montage = Anim && !EmoteHold::Running(Character) ? Anim->GetCurrentActiveMontage() : nullptr;
+        const std::string Name = Montage ? Montage->GetName() : "";
+        if (Name.find("Emote") == std::string::npos) return;
+        Character->StopAnimMontage(Montage);
+        Log("[emote] client: %s was still playing 0.3 s after its emote ended: stopped", Name.c_str());
+    }
+
+    // =: the keyboard for the skate controls only, or for Fortnite too (RawInputGuard::KeepKeyboard).
+    void TickSkateKeys()
+    {
+        static bool bWasDown = false;
+        const bool bKey = KeyBinds::Down(KeyBinds::SkateKeysOnly);
+        if (bKey && !bWasDown && State == EState::Skating)
+        {
+            bSkateKeysOnly = !bSkateKeysOnly;
+            SaveSetting("skate_keys_only", bSkateKeysOnly ? 1 : 0);
+            Hud::Notice(bSkateKeysOnly ? L"KEYBOARD: SKATE CONTROLS ONLY" : L"KEYBOARD: SKATE AND FORTNITE");
+            Log("[keys] keyboard: %s", bSkateKeysOnly ? "skate controls only" : "skate and Fortnite");
+        }
+        bWasDown = bKey;
+        RawInputGuard::KeepKeyboard(bSkateKeysOnly && State == EState::Skating);
+    }
+}
+
 bool Client::IsSkating()
 {
     return bSkatingNow;
@@ -1314,6 +1560,38 @@ bool Client::GetPin(ACharacter** Character, FVector* Location)
     *Character = Skater;
     *Location = Placed;
     return true;
+}
+
+// Leaving a match while skating (or bailed with the Hall of Meat HUD up) used to leave the HUD on
+// screen in the lobby: the match code stops running there, so nothing ended it. The old world's
+// objects are being destroyed and are not touched here; skate mode itself is closed as before
+// when the next match starts ("character changed").
+void Client::LeftMatch()
+{
+    RawInputGuard::KeepKeyboard(false);   // the lobby has the whole keyboard
+    const size_t Dropped = DropperWorld::All().size();
+    DropperScreen::Forget();           // the dropped objects were in the match's world
+    DropperWorld::PublishToServer();   // and the server keeps no solid copies of them for the next match
+    if (Dropped) Log("[dropper] the match is over: its %zu object(s) are gone with it", Dropped);
+    Hud::Stop();             // trickline, Hall of Meat HUD and x-ray, marker menu, prop overlay
+    Audio::Stop();
+    SkateCamera::Forget();   // the skate camera was destroyed with the match
+    Log("Left the match: skate HUD, Hall of Meat screen and sounds stopped");
+}
+
+void Client::SaveModSetting(const char* Key, int Value) { SaveSetting(Key, Value); }
+
+int Client::ModSetting(const char* Wanted, int Default)
+{
+    std::ifstream In(ModPath("skate-data\\settings\\mod_settings.txt"));
+    std::string Line, Key;
+    int Value = 0;
+    while (std::getline(In, Line))
+    {
+        std::istringstream L(Line);
+        if (L >> Key >> Value && Key == Wanted) Default = Value;
+    }
+    return Default;
 }
 
 void Client::DrawHud(UCanvas* Canvas)
@@ -1366,6 +1644,17 @@ void Client::Tick(UWorld* World, float Dt)
     }
 
     KeyBinds::Tick();
+    TickReset();
+    TickSkateKeys();
+    TickEmoteKey(Character);
+    // Which outfit parts ask for the body's pose is seen while walking around, so it is known when J is pressed.
+    // So is the size Fortnite shows the character at (the "Fortnite size" body fit).
+    if (State != EState::Skating)
+    {
+        OutfitPhysics::Watch(Character ? Character->Mesh : nullptr);
+        Avatar::WatchSize(Character);
+        Launchers::Watch(Character, Dt);
+    }
     const bool J = KeyBinds::Down(KeyBinds::ToggleSkate);
     const bool JPressed = J && !JWasDown;
     JWasDown = J;
@@ -1390,7 +1679,6 @@ void Client::Tick(UWorld* World, float Dt)
     switch (State)
     {
     case EState::Off:
-        Audio::Update(Sk, Dt, Audio::Cues{});  // fades the loops out after skating
         break;
 
     case EState::WaitingEngine:

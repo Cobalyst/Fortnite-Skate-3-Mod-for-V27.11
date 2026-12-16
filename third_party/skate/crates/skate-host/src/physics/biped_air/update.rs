@@ -77,6 +77,13 @@ pub(crate) fn update(
         .offboard_air_selector
         .requery(&physics.world, context, p.flags_2472, p.flags_2488)
         .map_err(str::to_owned)?;
+    if crate::options::HIGH_FALL_STAY.load(std::sync::atomic::Ordering::Relaxed) {
+        let frame = skater.biped_air.state.frame_452;
+        skater
+            .offboard_air_selector
+            .look_again(&physics.world, context, frame)
+            .map_err(str::to_owned)?;
+    }
     skeleton(physics, skater)?;
     skater.biped_air.state.update_cadence(
         &mut skater.biped_ground.controller.state,

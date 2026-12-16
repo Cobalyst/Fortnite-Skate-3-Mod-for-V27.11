@@ -43,7 +43,7 @@ impl DropCollisionProvider for CameraCollision<'_> {
                 if !down { continue; }
                 if result.hit != 0 { ground = Some(result.position[1]); continue; }
                 // A downward line that found nothing inside the patch fell through a gap in the
-                // mod's 50 cm ground grid (2026-10-08 log: every second the camera dived on a flat
+                // mod's 50 cm ground grid (log: every second the camera dived on a flat
                 // Tilted street had such misses, steady seconds had none). Ground continues; a
                 // real drop up to MaxDropDistance (6 m) still hits the lower ground and counts.
                 CAMERA_DEBUG.drop_miss_inside.fetch_add(1, Relaxed);

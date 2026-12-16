@@ -2,7 +2,7 @@
 // Shared memory between the mod (inside Fortnite) and PadReader.exe, the separate program that does
 // every real controller read. Nothing in Fortnite's process calls the real XInput any more while the
 // helper runs: with the pad in use each real read took milliseconds, and Fortnite asks for the pad on
-// its game thread every frame (2026-10-11: reads of 5-9 ms there, 50-60 fps with the pad, fine on
+// its game thread every frame (reads of 5-9 ms there, 50-60 fps with the pad, fine on
 // the keyboard). No Unreal dependencies.
 #include <windows.h>
 #include <cstdint>

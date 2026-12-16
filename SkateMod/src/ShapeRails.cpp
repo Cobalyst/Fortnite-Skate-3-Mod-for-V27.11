@@ -289,15 +289,15 @@ namespace
                 // One straight slope from the piece's bottom height to its top height across the
                 // whole tile: Fortnite's short flat landing at each piece's top (Ue..1) made a
                 // chain of stairs slope-flat-slope-flat, and the board snagged at every joint
-                // (2026-10-08 19:51 trace: speed 8.5 -> 5.9 m/s exactly at a joint). Consecutive
+                // (trace: speed 8.5 -> 5.9 m/s exactly at a joint). Consecutive
                 // pieces now continue one slope; the ends meet floors at the same heights.
                 (void)Ue;
                 // Only the riding surface and the two sides are kept: the closed block's end walls
                 // (a 16 cm wall under the low end, the full-height wall under the high end) stood
-                // right at every joint, and the wheels caught their top edges (2026-10-08 20:01 and
-                // 20:19 traces: stops going up, launches going down, the lip from a floor onto the
+                // right at every joint, and the wheels caught their top edges (traces:
+                // stops going up, launches going down, the lip from a floor onto the
                 // stairs). The bottom goes too. No closed blocks overlapping each other or floors: a
-                // board inside an overlapping block fell straight through it (20:20, top of the stairs).
+                // board inside an overlapping block fell straight through it (at the top of the stairs).
                 // Without the low end's wall the riding surface carries on down its own slope to the
                 // piece's bottom (a ~40 cm lead-in from the ground; at a joint it lies in the same
                 // plane as the piece below, so the surface stays one straight slope).

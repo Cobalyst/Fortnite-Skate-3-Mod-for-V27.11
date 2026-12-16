@@ -47,6 +47,12 @@ namespace
     bool bSkating = false;
     SkHud State{};
     Hud::Cues PendingCues;
+    // Replays (ReplayTrack.cpp). Live: the trickline events not yet taken by the recorder. Watching a
+    // replay: State is the recorded one, and the x-ray's bones are the recorded ones.
+    std::vector<Hud::FrameEvent> RecordEvents;
+    bool bReplay = false;
+    bool bReplayCovered = false;         // the object dropper covered the HUD then
+    std::vector<float> ReplaySkin;       // 16 per x-ray bone (empty: not showing)
     void QueueFe(const char* Name)
     {
         if (PendingCues.FeCount < 4) PendingCues.Fe[PendingCues.FeCount++] = Name;
@@ -120,6 +126,7 @@ namespace
     UTexture2D* XrayAtlas = nullptr;
     std::vector<int> XrayBone;           // skeleton bone -> engine bone
     std::vector<Mat4> XrayInvBind;       // per skeleton bone
+    std::vector<float> XrayPivots;       // its joint in the bind pose, 3 per bone
     std::vector<float> EngineBones, XraySkin;
     std::vector<Xray::Tri> XrayTris;
     std::vector<FCanvasUVTri> XrayCanvasTris;
@@ -147,9 +154,13 @@ namespace
         "hom_skull", nullptr /* hom_groin: no sound */,
     };
 
-    bool EnsureXray(UObject* WorldContext)
+    bool bXrayRigTried = false;
+    bool bXrayDrawn = false;             // the last drawn frame showed the skeleton
+
+    // The skeleton's meshes and their texture (all a replay needs).
+    bool EnsureXrayMesh(UObject* WorldContext)
     {
-        if (bXrayTried) return XrayAtlas && Skeleton.Loaded() && !XrayBone.empty();
+        if (bXrayTried) return XrayAtlas && Skeleton.Loaded();
         bXrayTried = true;
         const std::string Dir = ModPath("skate-data\\hud\\xray\\");
         std::string Error;
@@ -157,6 +168,15 @@ namespace
         XrayAtlas = UKismetRenderingLibrary::ImportFileAsTexture2D(WorldContext, FString(ModPathW("skate-data\\hud\\xray\\bones_atlas.png").c_str()));
         if (!XrayAtlas) { Log("x-ray: bones_atlas.png did not load"); return false; }
         KeepAlive(XrayAtlas);
+        return true;
+    }
+
+    // The live skater's bones the meshes follow.
+    bool EnsureXray(UObject* WorldContext)
+    {
+        if (!EnsureXrayMesh(WorldContext)) return false;
+        if (bXrayRigTried) return !XrayBone.empty();
+        bXrayRigTried = true;
         const uint32_t N = Api.BoneCount(Engine);
         for (const std::string& Name : Skeleton.BoneNames())
         {
@@ -172,6 +192,8 @@ namespace
             }
             XrayBone.push_back(Index);
             XrayInvBind.push_back(Mat4::FromArray(M).RigidInverse());
+            const Vec3 Joint = Mat4::FromArray(M).Translation();
+            XrayPivots.insert(XrayPivots.end(), { Joint.X, Joint.Y, Joint.Z });
         }
         EngineBones.resize(size_t(N) * 16);
         XraySkin.resize(XrayBone.size() * 16);
@@ -179,10 +201,23 @@ namespace
         return true;
     }
 
+    // Each x-ray bone's skinning matrix from the live skater's pose, in XraySkin.
+    void SkinXray()
+    {
+        Api.GetBones(Engine, EngineBones.data(), uint32_t(EngineBones.size() / 16));
+        for (size_t i = 0; i < XrayBone.size(); i++)
+        {
+            const Mat4 S = Mat4::FromArray(&EngineBones[size_t(XrayBone[i]) * 16]) * XrayInvBind[i];
+            memcpy(&XraySkin[i * 16], S.M, sizeof(float) * 16);
+        }
+    }
+
     void DrawXray(UCanvas* Canvas)
     {
-        if (!bXrayEnabled || !HomMovie.Visible() || !bSkating || !Engine) { bXrayShown = false; return; }
-        if (!EnsureXray(Canvas)) return;
+        bXrayDrawn = false;
+        if (!HomMovie.Visible() || !bSkating || (bReplay ? ReplaySkin.empty() : (!bXrayEnabled || !Engine))) { bXrayShown = false; return; }
+        if (bReplay ? !EnsureXrayMesh(Canvas) : !EnsureXray(Canvas)) return;
+        if (bReplay && ReplaySkin.size() != Skeleton.BoneNames().size() * 16) return;
         if (!Skeleton.SetLevels(State.hom_levels)) return;
         if (!bXrayShown)
         {
@@ -214,13 +249,9 @@ namespace
         Cam.Fy = float(Centre.Y - Uy.Y) * 10.f;
         if (!(Cam.Fx > 1.f) || !(Cam.Fy > 1.f)) return;
 
-        Api.GetBones(Engine, EngineBones.data(), uint32_t(EngineBones.size() / 16));
-        for (size_t i = 0; i < XrayBone.size(); i++)
-        {
-            const Mat4 S = Mat4::FromArray(&EngineBones[size_t(XrayBone[i]) * 16]) * XrayInvBind[i];
-            memcpy(&XraySkin[i * 16], S.M, sizeof(float) * 16);
-        }
-        Skeleton.Build(XraySkin.data(), Cam, XrayTris);
+        if (!bReplay) SkinXray();
+        Skeleton.Build(bReplay ? ReplaySkin.data() : XraySkin.data(), Cam, XrayTris);
+        bXrayDrawn = true;
         if (XrayTris.empty()) return;
         XrayCanvasTris.resize(XrayTris.size());
         const FLinearColor White{ 1.f, 1.f, 1.f, 1.f };
@@ -235,13 +266,11 @@ namespace
         Canvas->K2_DrawTriangle(XrayAtlas, TArray<FCanvasUVTri>(XrayCanvasTris.data(), int32(XrayCanvasTris.size()), int32(XrayCanvasTris.size())));
     }
 
-    void DrawHomEffect(UCanvas* Canvas)
+    bool HomEffectOn() { return bSkating && HomMovie.Loaded() && HomMovie.Visible(); }
+
+    void StepHomEffect(float Dt)
     {
-        const auto Now = std::chrono::steady_clock::now();
-        float Dt = LastDraw.time_since_epoch().count() ? std::chrono::duration<float>(Now - LastDraw).count() : 0.f;
-        LastDraw = Now;
-        if (Dt > 0.25f) Dt = 0.25f;
-        const bool bOn = bSkating && HomMovie.Loaded() && HomMovie.Visible();
+        const bool bOn = HomEffectOn();
         if (!bOn) bHomMomentDone = false;
         else if (!bHomMomentDone)
         {
@@ -252,7 +281,19 @@ namespace
         if (HomMoment > 0.f) { HomMoment -= Dt; HomFx = 1.f; }
         else HomFx = std::max(0.f, HomFx - 0.02f * 30.f * Dt);
         if (!bOn) HomFx = 0.f;  // the HUD, skeleton and effects all go when the bail ends
-        SkateCamera::SetHomGrade(bOn ? 1.f : 0.f);
+    }
+
+    void DrawHomEffect(UCanvas* Canvas)
+    {
+        const auto Now = std::chrono::steady_clock::now();
+        float Dt = LastDraw.time_since_epoch().count() ? std::chrono::duration<float>(Now - LastDraw).count() : 0.f;
+        LastDraw = Now;
+        if (Dt > 0.25f) Dt = 0.25f;
+        if (!bReplay)   // a replay steps it with the replay's clock (Hud::ReplayStep)
+        {
+            StepHomEffect(Dt);
+            SkateCamera::SetHomGrade(HomEffectOn() ? 1.f : 0.f);
+        }
         if (HomFx <= 0.f) return;
         if (!bVignetteTried)
         {
@@ -276,7 +317,7 @@ namespace
 // Session marker HUD as Skate 3 shows it: while LB is held, the quick menu movie (hudphonelist:
 // D-pad strip with Go To Marker / Place Marker / Object Dropper, unavailable options at 40%); while
 // the go-to is held, TV static fades in over the screen with the hold progress until the skater is
-// moved (reference/skate3_gameplay.mp4 0:48.6). Skate 3 draws its static with the post effect
+// moved. Skate 3 draws its static with the post effect
 // postfx_basictex_fisheye_noisePS from a noise texture made at run time; marker_static.png is a
 // random monochrome noise texture made the same way, scrolled each frame (f_NoiseScroll).
 namespace
@@ -322,6 +363,8 @@ namespace
     }
 }
 
+static void DrawNotice(UCanvas* Canvas);
+
 void Hud::Start()
 {
     bSkating = true;
@@ -343,6 +386,42 @@ Hud::Cues Hud::TakeCues()
     Cues C = PendingCues;
     PendingCues = {};
     return C;
+}
+
+// The movies one frame on, from State (the engine's, or a replay's recorded one).
+static void UpdateMovies(float Dt, const PhoneHud::Input& Phone, const ActionOverlay::Input& Overlay)
+{
+    SkateHud::Input In;
+    if (bSkating)
+    {
+        In.Sequence = State.sequence;
+        In.SequenceActive = State.sequence_active != 0;
+        In.Clean = State.clean != 0;
+        In.Sketchy = State.sketchy != 0;
+        In.LineSeconds = State.line_seconds;
+        In.LineScore = State.line;
+        In.Multiplier = State.multiplier < 1.f ? 1.f : State.multiplier;
+        In.Switch = State.switch_stance != 0;
+        In.Fakie = State.fakie != 0;
+    }
+    Movie.Update(In, Dt);
+
+    EnsureHomLoaded();
+    HomHud::Input Hom;
+    if (bSkating)
+    {
+        Hom.Active = State.hom_active != 0;
+        Hom.Shown = State.hom_shown != 0;
+        Hom.Score = State.hom_score;
+        for (int i = 0; i < 5; i++) { Hom.Metrics[i] = State.hom_metrics[i]; Hom.Points[i] = State.hom_points[i]; }
+    }
+    HomMovie.Update(Hom, Dt);
+
+    EnsurePhoneLoaded();
+    PhoneMovie.Update(Phone, Dt);
+
+    EnsureOverlayLoaded();
+    OverlayMovie.Update(Overlay, Dt);
 }
 
 void Hud::Poll(float Dt)
@@ -378,6 +457,7 @@ void Hud::Poll(float Dt)
         case SK_HUD_LINE: if (Ev.value >= 1.f) PendingCues.Lines++; break;
         }
         if (bSkating) Movie.Event(Ev.kind, Ev.text);
+        if (bSkating && RecordEvents.size() < 256) RecordEvents.push_back({ Ev.kind, Ev.text });
     }
 
     if (bSkating)
@@ -386,47 +466,163 @@ void Hud::Poll(float Dt)
         PendingCues.Multiplier = State.multiplier < 1.f ? 1.f : State.multiplier;
     }
 
-    SkateHud::Input In;
-    if (bSkating)
-    {
-        In.Sequence = State.sequence;
-        In.SequenceActive = State.sequence_active != 0;
-        In.Clean = State.clean != 0;
-        In.Sketchy = State.sketchy != 0;
-        In.LineSeconds = State.line_seconds;
-        In.LineScore = State.line;
-        In.Multiplier = State.multiplier < 1.f ? 1.f : State.multiplier;
-        In.Switch = State.switch_stance != 0;
-        In.Fakie = State.fakie != 0;
-    }
-    Movie.Update(In, Dt);
-
-    EnsureHomLoaded();
-    HomHud::Input Hom;
-    if (bSkating)
-    {
-        Hom.Active = State.hom_active != 0;
-        Hom.Shown = State.hom_shown != 0;
-        Hom.Score = State.hom_score;
-        for (int i = 0; i < 5; i++) { Hom.Metrics[i] = State.hom_metrics[i]; Hom.Points[i] = State.hom_points[i]; }
-    }
-    HomMovie.Update(Hom, Dt);
-
-    EnsurePhoneLoaded();
     PhoneHud::Input Phone;
+    ActionOverlay::Input Overlay;
     if (bSkating)
     {
         Phone.Open = State.marker_visible != 0 && !DropperScreen::IsOpen();
         Phone.CanGoTo = State.marker_can_return != 0;
         Phone.CanPlace = State.marker_can_place != 0;
         Phone.CanDrop = bDropperAvailable;
+        if (!DropperScreen::IsOpen() && State.marker_visible == 0) Overlay = OverlayInput;
     }
-    PhoneMovie.Update(Phone, Dt);
+    UpdateMovies(Dt, Phone, Overlay);
+}
 
-    EnsureOverlayLoaded();
+// ---- replays (ReplayTrack.cpp) ----
+
+Hud::Frame Hud::Capture()
+{
+    Frame F;
+    if (!bSkating) return F;
+    auto Flag = [&](bool bOn, uint32_t Bit) { if (bOn) F.Flags |= Bit; };
+    Flag(State.sequence_active != 0, FrameSequenceActive);
+    Flag(State.clean != 0, FrameClean);
+    Flag(State.sketchy != 0, FrameSketchy);
+    Flag(State.switch_stance != 0, FrameSwitch);
+    Flag(State.fakie != 0, FrameFakie);
+    Flag(State.hom_active != 0, FrameHomActive);
+    Flag(State.hom_shown != 0, FrameHomShown);
+    Flag(DropperScreen::IsOpen(), FrameDropper);
+    if (State.marker_visible != 0 && !DropperScreen::IsOpen())
+    {
+        F.Flags |= FrameMarkerMenu;
+        Flag(State.marker_can_return != 0, FrameCanGoTo);
+        Flag(State.marker_can_place != 0, FrameCanPlace);
+        Flag(bDropperAvailable, FrameCanDrop);
+    }
+    if (OverlayInput.Show && !DropperScreen::IsOpen() && State.marker_visible == 0)
+    {
+        F.Flags |= FrameOverlay;
+        for (int i = 0; i < 5; i++) Flag(OverlayInput.Params[i], FrameOverlayParam << i);
+    }
+    F.Sequence = State.sequence;
+    F.Line = State.line;
+    F.LineSeconds = State.line_seconds;
+    F.Multiplier = State.multiplier;
+    F.MarkerProgress = State.marker_progress;
+    if (State.hom_active || State.hom_shown)
+    {
+        F.HomScore = State.hom_score;
+        for (int i = 0; i < 5; i++) { F.HomMetrics[i] = State.hom_metrics[i]; F.HomPoints[i] = State.hom_points[i]; }
+        for (int i = 0; i < 25; i++) F.HomLevels[i] = State.hom_levels[i];
+    }
+    return F;
+}
+
+void Hud::TakeEvents(std::vector<FrameEvent>& Out)
+{
+    Out.clear();
+    Out.swap(RecordEvents);
+}
+
+const float* Hud::XrayPose(int& Bones, const float*& Pivots)
+{
+    Bones = 0;
+    Pivots = nullptr;
+    if (bReplay || !bXrayDrawn || !bSkating || !HomMovie.Visible() || !Engine || XrayBone.empty()) return nullptr;
+    SkinXray();
+    Bones = int(XrayBone.size());
+    Pivots = XrayPivots.data();
+    return XraySkin.data();
+}
+
+void Hud::ReplayReset()
+{
+    if (!EnsureLoaded()) return;
+    bReplay = true;
+    Stop();
+    // Whatever was on screen plays its way out now, unseen.
+    for (int i = 0; i < 90; i++) UpdateMovies(1.f / 30.f, {}, {});
+    State = {};
+    ReplaySkin.clear();
+    bReplayCovered = false;
+    HomFx = HomMoment = 0.f;
+    bHomMomentDone = bXrayShown = false;
+    PendingCues = {};
+}
+
+void Hud::ReplayEvent(int Kind, const std::string& Text)
+{
+    if (bReplay && bSkating) Movie.Event(Kind, Text);
+}
+
+void Hud::ReplayStep(const Frame* F, float Seconds)
+{
+    if (!EnsureLoaded()) return;
+    bReplay = true;
+    if (!F)                 // skate mode was off then: the display leaves as it did
+    {
+        if (bSkating) Stop();
+        UpdateMovies(Seconds, {}, {});
+        StepHomEffect(Seconds);
+        PendingCues = {};
+        return;
+    }
+    if (!bSkating) Start();
+    State = {};
+    auto Is = [&](uint32_t Bit) { return uint8_t((F->Flags & Bit) ? 1 : 0); };
+    State.sequence = F->Sequence;
+    State.line = F->Line;
+    State.line_seconds = F->LineSeconds;
+    State.multiplier = F->Multiplier;
+    State.sequence_active = Is(FrameSequenceActive);
+    State.clean = Is(FrameClean);
+    State.sketchy = Is(FrameSketchy);
+    State.switch_stance = Is(FrameSwitch);
+    State.fakie = Is(FrameFakie);
+    State.hom_active = Is(FrameHomActive);
+    State.hom_shown = Is(FrameHomShown);
+    State.hom_score = F->HomScore;
+    for (int i = 0; i < 5; i++) { State.hom_metrics[i] = F->HomMetrics[i]; State.hom_points[i] = F->HomPoints[i]; }
+    for (int i = 0; i < 25; i++) State.hom_levels[i] = F->HomLevels[i];
+    State.marker_progress = F->MarkerProgress;
+    bReplayCovered = Is(FrameDropper) != 0;
+    PhoneHud::Input Phone;
+    Phone.Open = Is(FrameMarkerMenu) != 0;
+    Phone.CanGoTo = Is(FrameCanGoTo) != 0;
+    Phone.CanPlace = Is(FrameCanPlace) != 0;
+    Phone.CanDrop = Is(FrameCanDrop) != 0;
     ActionOverlay::Input Overlay;
-    if (bSkating && !DropperScreen::IsOpen() && State.marker_visible == 0) Overlay = OverlayInput;
-    OverlayMovie.Update(Overlay, Dt);
+    Overlay.Show = Is(FrameOverlay) != 0;
+    for (int i = 0; i < 5; i++) Overlay.Params[i] = Is(FrameOverlayParam << i) != 0;
+    UpdateMovies(Seconds, Phone, Overlay);
+    StepHomEffect(Seconds);
+    PendingCues = {};       // (the replay's recorded sounds have them: ReplayTrack.cpp, TickSound)
+}
+
+void Hud::ReplayXray(const float* Skin, int Bones)
+{
+    if (Skin && Bones > 0) ReplaySkin.assign(Skin, Skin + size_t(Bones) * 16);
+    else ReplaySkin.clear();
+}
+
+void Hud::ReplayStop()
+{
+    if (!bReplay) return;
+    Stop();
+    State = {};
+    ReplaySkin.clear();
+    bReplayCovered = false;
+    HomFx = HomMoment = 0.f;
+    PendingCues = {};
+    bReplay = false;
+}
+
+void Hud::DrawReplay(UCanvas* Canvas, bool bShow)
+{
+    if (bShow && bReplay && !bReplayCovered) Draw(Canvas);
+    else if (Canvas) DrawNotice(Canvas);
 }
 
 void Hud::MarkerCounts(uint32_t& Placed, uint32_t& Returned, bool& bSet)
@@ -552,13 +748,14 @@ void Hud::Draw(UCanvas* Canvas)
         if (!Tex) Log("HUD: overlay button icon %s did not load", P.c_str());
         OverlayTextures.push_back(Tex);
     }
-    if (OverlayMovie.Loaded() && !DropperScreen::Player())
+    const Apt::Player* Dropper = bReplay ? nullptr : DropperScreen::Player();
+    if (OverlayMovie.Loaded() && !Dropper)
     {
         OverlayMovie.Render(OverlayCmds);
         if (!OverlayCmds.empty()) DrawMovie(Canvas, OverlayMovie.Player(), OverlayTextures, OverlayCmds);
     }
     // Skate 3's object dropper screen replaces the skating HUD while it is open.
-    if (const Apt::Player* Dp = DropperScreen::Player())
+    if (const Apt::Player* Dp = Dropper)
     {
         // Same texture order every time the movie loads; button glyphs are added as first used.
         if (DropperTextures.empty()) LoadTexturesOf(Canvas, *Dp, DropperTextures);

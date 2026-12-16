@@ -77,6 +77,13 @@ pub(crate) fn enter(physics: &GamePhysics, skater: &mut SkaterRuntime) -> Result
     skater.biped_air.state.finish_enter(input::enter(skater));
     Ok(())
 }
+/// Fortnite mod: the flight that Enter has just begun starts with this speed (m/s) instead of a step's or a jump's.
+pub(crate) fn launch(physics: &GamePhysics, skater: &mut SkaterRuntime, velocity: [f32; 3]) -> Result<(), String> {
+    let mut packet = input::launch_packet(skater)?;
+    packet.velocity_0 = [velocity[0], velocity[1], velocity[2], 0.];
+    packet.secondary_velocity_16 = packet.velocity_0;
+    input::submit(physics, skater, packet)
+}
 pub(crate) fn exit(skater: &mut SkaterRuntime) {
     skater
         .biped_air

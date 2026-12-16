@@ -25,10 +25,14 @@ struct EngineApi
     sk_set_option_fn           SetOption = nullptr;
     sk_get_pad_debug_fn GetPadDebug = nullptr;  // optional (older engines lack it)
     sk_get_camera_debug_fn GetCameraDebug = nullptr;  // optional
-    sk_get_audio_fn            GetAudio = nullptr;   // optional: skater audio frame (SkaterAudio port)
+    sk_sound_layout_fn         SoundLayout = nullptr; // optional: what Skate 3's sound program reads, tick by tick (sound/SkaterSound.cpp)
+    sk_pop_sound_fn            PopSound = nullptr;
     sk_set_dmos_fn             SetDmos = nullptr;    // optional: object-dropper props as rigid bodies
     sk_get_dmo_poses_fn        GetDmoPoses = nullptr;
     sk_upright_dmo_fn          UprightDmo = nullptr;   // optional: the action overlay's Upright Object
+    sk_reset_fn                Reset = nullptr;        // optional: a fresh engine takes over where the skater is
+    sk_resets_fn               Resets = nullptr;       // how many fresh engines have taken over
+    sk_launch_fn               Launch = nullptr;       // optional: launch pads and bouncers throw the skater
 };
 
 extern EngineApi Api;

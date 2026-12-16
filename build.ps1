@@ -1,4 +1,4 @@
-# Builds the mod into bin\: SkateMod.dll, PadReader.exe and skate_engine.dll.
+# Builds the mod into bin\: SkateMod.dll, PadReader.exe and skate_engine.dll. Also the setup's helper, setup\lib\ppcemu.dll.
 #   powershell -ExecutionPolicy Bypass -File build.ps1
 # Needs: Visual Studio 2022 or newer with "Desktop development with C++", Rust (rustup, stable),
 # and a Dumper-7 SDK of Fortnite 27.11 in SDK\ (see README.md, "Building from source").
@@ -21,7 +21,8 @@ $VsPath = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Compon
 if (-not $VsPath) { Write-Host 'Visual Studio with the C++ tools not found' -ForegroundColor Red; exit 1 }
 $VsDevCmd = Join-Path $VsPath 'Common7\Tools\VsDevCmd.bat'
 
-New-Item -ItemType Directory -Force "$Obj\sdk", "$Obj\mod", "$Obj\pad", $Bin | Out-Null
+New-Item -ItemType Directory -Force "$Obj\sdk", "$Obj\mod", "$Obj\pad", "$Obj\setup", $Bin | Out-Null
+Remove-Item "$Obj\mod\*.obj" -ErrorAction SilentlyContinue  # everything in there is linked: nothing of an older version may stay
 $Mp = if ($env:SKATEMOD_JOBS) { "/MP$($env:SKATEMOD_JOBS)" } else { '/MP' }
 $Flags = "/nologo /std:c++latest /O2 /MT /EHsc $Mp /bigobj /W1 /DNOMINMAX /DNDEBUG /Brepro /I`"$Cpp`" /I`"$MinHook\include`""
 $Commands = @()
@@ -31,13 +32,19 @@ if ($Missing) {
     $List = ($Missing | ForEach-Object { "`"$Cpp\SDK\$_`"" }) -join ' '
     $Commands += "cl $Flags /c $List /Fo`"$Obj\sdk\\`""
 }
-$ModSources = (Get-ChildItem "$Root\SkateMod\src\*.cpp" | ForEach-Object { "`"$($_.FullName)`"" }) -join ' '
+$ModSources = (Get-ChildItem "$Root\SkateMod\src\*.cpp", "$Root\SkateMod\src\sound\SkaterSound.cpp" | ForEach-Object { "`"$($_.FullName)`"" }) -join ' '
+# The player of Skate 3's sound program needs AVX2 (SkaterSound.cpp checks for it first).
+$SoundSources = (Get-ChildItem "$Root\SkateMod\src\sound\*.cpp" -Exclude 'SkaterSound.cpp' | ForEach-Object { "`"$($_.FullName)`"" }) -join ' '
 $MinHookSources = "`"$MinHook\src\buffer.c`" `"$MinHook\src\hook.c`" `"$MinHook\src\trampoline.c`" `"$MinHook\src\hde\hde64.c`""
 $Commands += "cl $($Flags -replace '/std:c\+\+latest','') /c $MinHookSources /Fo`"$Obj\mod\\`""
 $Commands += "cl $Flags /c $ModSources /Fo`"$Obj\mod\\`""
+$Commands += "cl $Flags /arch:AVX2 /c $SoundSources /Fo`"$Obj\mod\\`""
 $Commands += "link /nologo /DLL /RELEASE /Brepro /OUT:`"$Bin\SkateMod.dll`" `"$Obj\mod\*.obj`" `"$Obj\sdk\*.obj`" user32.lib winmm.lib"
 # The controller reader (PadReader.exe): every real controller read happens in it, outside the game.
 $Commands += "cl /nologo /std:c++latest /O2 /MT /EHsc /W1 /DNOMINMAX /DNDEBUG /Brepro `"$Root\SkateMod\padreader\PadReader.cpp`" /Fo`"$Obj\pad\\`" /Fe`"$Bin\PadReader.exe`" user32.lib shell32.lib winmm.lib /link /SUBSYSTEM:WINDOWS /RELEASE /Brepro"
+# The setup's helper: it starts Skate 3's sound program once, from the player's own copy, and saves its state for the mod.
+$SetupSources = "`"$Root\setup\native\ppcemu.cpp`" `"$Root\setup\native\lzx.cpp`" `"$Root\SkateMod\src\sound\XmaDecoder.cpp`""
+$Commands += "cl /nologo /std:c++latest /O2 /MT /EHsc /W1 /fp:precise /DNDEBUG /Brepro /LD $SetupSources /Fo`"$Obj\setup\\`" /link /RELEASE /Brepro /NOIMPLIB /OUT:`"$Root\setup\lib\ppcemu.dll`""
 
 $ErrorActionPreference = 'Continue'  # compiler warnings go to stderr; only exit codes matter
 foreach ($c in $Commands) {

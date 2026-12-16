@@ -1,34 +1,34 @@
 #pragma once
 
 #include "EngineApi.h"
+#include "sound/SkaterSound.h"
 
-// Skate 3 board sounds, played with miniaudio on the default output device.
-// Which decoded Skate 3 sound plays for each event is listed in skate-data/sounds/sounds.txt
-// (written by Tools/pick_sounds.py, editable with the sound picker page).
+// The mod's sounds, on the default output device. The skater's come from Skate 3's own sound program
+// (sound/SkaterSound.h); this adds the sounds of the skate screens and ties both to Fortnite's volume.
 namespace Audio
 {
+    // The sounds of the skate screens, per frame.
     struct Cues
     {
-        int Tricks = 0;      // tricks announced this frame
-        int Lines = 0;       // lines banked
-        int Bails = 0;
-        const char* Trick = "";  // newest trick's name
-        float Spin[3] = {};      // deck angular velocity in its own frame, rad/s (x side, y up, z along)
         float Multiplier = 1.f;
-        int Steps = 0;           // audible footsteps (walking)
-        int Pushes = 0;          // push-foot contact events
-        float PushSpeed = 0.f;
-        const char* const* Fe = nullptr;  // Hall of Meat front-end sounds (sounds.txt cue names)
+        const char* const* Fe = nullptr;  // Skate 3 front-end sounds (sounds.txt cue names)
         int FeCount = 0;
-        const SkAudio* Skater = nullptr;  // engine audio frame for the Skate 3 skater audio port (SkaterAudio)
     };
 
-    void Preload();          // start loading the sound banks in the background
-    void Start();            // entering skate mode
-    void Stop();             // leaving skate mode (loops fade out)
-    void Update(const SkState& Skater, float Dt, const Cues& Hud);
+    void Preload();                     // start loading in the background
+    bool Ready();                       // the skater's sounds are loaded (never, without a sound device)
+    void Start(SkEngine* Engine);       // entering skate mode: the sounds follow this engine's ticks
+    void Stop();                        // leaving skate mode, or a replay's skating: they fade out
+    void Update(const Cues& Hud);       // every frame while skating (or while recorded skating plays)
 
-    // Diagnostics for the once-a-minute health log: what the sound system holds right now.
-    struct Stats { int Voices = 0, Modules = 0, Classes = 0, OneShots = 0; };
-    Stats GetStats();
+    // Replays: recorded skating begins. bJoin: in its middle (a jump, or playing on after a pause): what was
+    // already going on at that moment fades in. Its updates then go to SkaterSound::Play.
+    void StartReplay(bool bJoin, float Multiplier);
+
+    // How loud Fortnite plays its own sound effects (its volume sliders, 0..1), every frame: everything the
+    // mod plays is scaled by it.
+    void SetGameVolume(float Volume, float Dt);
+    // How much of the skater's own sounds reaches the listener (0..1), for a replay camera far away from the
+    // skater. The skate screens' sounds are not affected.
+    void SetNearness(float Gain);
 }

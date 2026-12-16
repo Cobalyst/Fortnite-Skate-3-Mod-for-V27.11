@@ -132,7 +132,7 @@ namespace DropperWorld
                 int S = Score(Name) + Score(BaseName) - (bNormals ? 2 : 0) - (bOther ? 8 : 0);
                 // The one known to show any texture as given (placed objects, the wraps tested): first when
                 // loaded. Otherwise equal scores came out in load order, so a session could pick a wooden door
-                // material that kept its own wood (2026-10-11: the board showed wood instead of the wrap).
+                // material that kept its own wood (the board showed wood instead of the wrap).
                 if (Name == "MI_FORT_Concrete_05") S += 100;
                 Found[Blend].push_back({ Mi, S, Name + " (base " + BaseName + (bNormals ? ", normals" : "") + (bOther ? ", more textures" : "") + ")" });
             }
@@ -268,7 +268,7 @@ namespace DropperWorld
                     S.Colors.push_back(FLinearColor{ 1, 1, 1, 1 });
                 }
                 // Skate 3's (Xbox 360, clockwise front faces) index order already faces outward after
-                // the axis swap: reversing it turned every object inside out (seen 2026-10-09).
+                // the axis swap: reversing it turned every object inside out.
                 for (uint32_t Ix : M.Indices) S.Triangles.push_back(int32(Ix));
                 Out->push_back(std::move(S));
             }
@@ -454,7 +454,7 @@ namespace DropperWorld
             auto* Mesh = static_cast<UProceduralMeshComponent*>(A->AddComponentByClass(UProceduralMeshComponent::StaticClass(), false, Identity(), false));
             if (!Mesh) { Log("[dropper] could not add a mesh to %s", P.Id.c_str()); return A; }
             // Cook the collision on a worker thread: cooked here on the game thread, a big piece
-            // (mega ramps) froze the frame for 100-800 ms each time it spawned (2026-10-10 log).
+            // (mega ramps) froze the frame for 100-800 ms each time it spawned.
             // The server's copies (MirrorOnServer) stay synchronous: a player may stand on them.
             Mesh->bUseAsyncCooking = true;
             PlaceActor(A, P.Position, ToRotator(P.Rotation));
@@ -797,6 +797,27 @@ namespace DropperWorld
         Resting.clear();
         MarkerSet.clear();
         Gen++;
+    }
+
+    void Forget()
+    {
+        if (Objects.empty() && Visuals.empty()) return;
+        Objects.clear();
+        Visuals.clear();
+        Modes.clear();
+        Resting.clear();
+        MarkerSet.clear();
+        Gen++;
+    }
+
+    bool IsShown(int Handle)
+    {
+        auto V = Visuals.find(Handle);
+        if (V == Visuals.end()) return false;
+        AActor* A = V->second.Get();
+        if (A && UKismetSystemLibrary::IsValid(A)) return true;
+        Visuals.erase(V);   // gone, or going: not touched again
+        return false;
     }
 
     const Placed* Get(int Handle)
@@ -1152,7 +1173,7 @@ namespace DropperWorld
     {
         // The static pieces' collision, joined (buried faces out, seams and piece-on-piece edges
         // joined), kept until a static piece is placed, moved or removed: rebuilding it for every
-        // collision patch took 50-60 ms each time (stutters near placed objects, 2026-10-11).
+        // collision patch took 50-60 ms each time (stutters near placed objects).
         struct JoinedPieces
         {
             std::string Key;

@@ -1,4 +1,5 @@
 #include "KeyBinds.h"
+#include "RawInputGuard.h"
 
 #include <cmath>
 #include <cstdio>
@@ -47,6 +48,13 @@ namespace
         { "hall_of_meat", L"Hall of Meat on / off",                 'H' },
         { "multi_body_flips", L"Multi body flips on / off",         'N' },
         { "board_graphic", L"Board graphic: Skate 3 / Fortnite wrap", '7' },
+        { "body_fit",     L"Body fit: Skate 3 / scaled / Fortnite", '8' },
+        { "replay_hud",   L"In replays: skate HUD on / off",        '9' },
+        { "reset_engine", L"Reset the skate engine",                '0' },
+        { "skate_keys_only", L"Keyboard: skate controls only on / off", VK_OEM_PLUS },
+        { "high_falls",   L"Very high falls: stay on / auto bail",  VK_OEM_4 },
+        { "stop_emote",   L"Stop the emote",                        VK_OEM_6 },
+        { "bail_emotes",  L"Emotes when you bail: stop / keep playing", VK_OEM_5 },
     };
     // The '-' key: not a letter (letters are typed into ATLAS commands) and F8 is ATLAS's command menu.
     constexpr int MenuKey = VK_OEM_MINUS;
@@ -122,7 +130,8 @@ namespace
         return L"Key " + std::to_wstring(Vk);
     }
 
-    bool Pressed(int Vk) { return (GetAsyncKeyState(Vk) & 0x8000) != 0; }
+    // (What is typed into ATLAS's console or menu is no control.)
+    bool Pressed(int Vk) { return (GetAsyncKeyState(Vk) & 0x8000) != 0 && !RawInputGuard::Typed(Vk); }
 }
 
 bool KeyBinds::Down(Action A)
@@ -135,11 +144,19 @@ bool KeyBinds::Down(Action A)
     return GameWindowFocused() && Pressed(Keys[A]);
 }
 
+bool KeyBinds::PressedNow(Action A)
+{
+    if (!bLoaded) Load();
+    return A >= 0 && A < Count && Keys[A] && GameWindowFocused() && Pressed(Keys[A]);
+}
+
 int KeyBinds::KeyOf(Action A)
 {
     if (!bLoaded) Load();
     return A >= 0 && A < Count ? Keys[A] : 0;
 }
+
+std::wstring KeyBinds::NameOf(Action A) { return KeyName(KeyOf(A)); }
 
 bool KeyBinds::MenuOpen() { return bOpen; }
 

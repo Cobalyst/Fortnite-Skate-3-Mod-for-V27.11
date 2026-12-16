@@ -1,7 +1,7 @@
 //! Cylinder generic primitive (RenderWare VolumeType 5) for the object-dropper DMOs.
 //!
 //! NOT a recovered native routine: the TU3 cylinder GP callbacks (dispatch slot 5 of the
-//! generic-primitive tables) were not located in this executable (Fortnite skate mod, 2026-10-09).
+//! generic-primitive tables) were not located in this executable (Fortnite skate mod).
 //! The cylinder is exact geometry inside the recovered GP framework: the projection interval is
 //! the cylinder's true support, and the maximum feature uses the same record shapes the native
 //! box and capsule callbacks produce (a side segment, a cap face, or a rim point), with the cap

@@ -8,6 +8,9 @@
 // frame to Client:: or Server:: depending on what this process is.
 
 #include "Common.h"
+#include "KimikoTails.h"
+#include "ReplayTrack.h"
+#include "Audio.h"
 
 #include <TlHelp32.h>
 #include <timeapi.h>
@@ -25,14 +28,17 @@
 #include "Profiler.h"
 #include "RawInputGuard.h"
 #include "NetGuard.h"
+#include "Launchers.h"
+#include "Avatar.h"
+#include "OutfitPhysics.h"
 
 using namespace SDK;
 
 static FILE* g_Log = nullptr;
 
 // Log lines are formatted on the calling thread into memory and written to the file by a
-// background thread, so a slow disk never stops the game (2026-10-10: one log line on the game
-// thread took 365 ms while the disk was busy, as did lines in other sections before). The writer
+// background thread, so a slow disk never stops the game (one log line on the game
+// thread once took 365 ms while the disk was busy, as did lines in other sections before). The writer
 // flushes within ~100 ms; if lines pile up past 8 MB (disk gone) newer ones are dropped.
 static std::mutex g_LogLock;
 static std::condition_variable g_LogWake;
@@ -193,11 +199,66 @@ ACharacter* GetLocalCharacter(UWorld* World)
     return static_cast<ACharacter*>(Pawn);
 }
 
-enum class ERole { Menu, Server, Client };
+// Fortnite's volume sliders, 0..1: Main Volume and Sound Effects, from the local player's settings (the
+// record the game itself applies them from: UFortLocalPlayer::ClientSettingsRecord, MasterVolume and
+// SoundFXVolume). False while there are none to read.
+static bool ReadGameVolumes(UWorld* World, float& Main, float& Effects)
+{
+    static UClass* const PlayerClass = UObject::FindClassFast("FortLocalPlayer");
+    static UClass* const RecordClass = UObject::FindClassFast("FortClientSettingsRecord");
+    UGameInstance* GI = World ? World->OwningGameInstance : nullptr;
+    if (!PlayerClass || !RecordClass || !GI || GI->LocalPlayers.Num() <= 0) return false;
+    UObject* Player = GI->LocalPlayers[0];
+    if (!Player || !Player->IsA(PlayerClass)) return false;
+    UObject* Record = *reinterpret_cast<UObject**>(reinterpret_cast<uint8*>(Player) + 0x390);
+    if (!Record || !Record->IsA(RecordClass)) return false;
+    const float M = *reinterpret_cast<const float*>(reinterpret_cast<const uint8*>(Record) + 0x7C4);
+    const float E = *reinterpret_cast<const float*>(reinterpret_cast<const uint8*>(Record) + 0x7CC);
+    if (!(M >= 0.f && M < 100.f && E >= 0.f && E < 100.f)) return false;   // (not a number either)
+    Main = M < 1.f ? M : 1.f;
+    Effects = E < 1.f ? E : 1.f;
+    return true;
+}
+
+// Every frame: the skate sounds are as loud as Fortnite's own sound effects. A slider value is a plain
+// gain (the game's volume parameter makes it 20 * log10(value) dB, exe+0x22187E0), and its effects are
+// under both sliders: Sound Effects times Main Volume.
+static void FollowGameVolume(UWorld* World, float Dt)
+{
+    static float Main = -1.f, Effects = -1.f, LoggedMain = -1.f, LoggedEffects = -1.f;
+    static ULONGLONG Since = 0;
+    static bool bMissingLogged = false;
+    const ULONGLONG Now = GetTickCount64();
+    if (!Since) Since = Now;
+    float M = 1.f, E = 1.f;
+    if (!ReadGameVolumes(World, M, E))   // keep the last known
+    {
+        if (Main < 0.f && !bMissingLogged && Now - Since > 20000)
+        {
+            bMissingLogged = true;
+            Log("[volume] Fortnite's sound settings could not be read: skate sounds play at full volume");
+        }
+        return;
+    }
+    Audio::SetGameVolume(M * E, Dt);
+    if (M != Main || E != Effects) { Main = M; Effects = E; Since = Now; }   // (a slider being dragged: logged once it rests)
+    else if ((M != LoggedMain || E != LoggedEffects) && Now - Since > 1000)
+    {
+        LoggedMain = M;
+        LoggedEffects = E;
+        Log("[volume] Fortnite: Sound Effects %.0f%%, Main Volume %.0f%%: skate sounds at %.0f%%", double(E) * 100.0, double(M) * 100.0, double(M * E) * 100.0);
+    }
+}
+
+enum class ERole { Menu, Server, Client, Replay };
 
 static ERole GetRole(UWorld* World)
 {
     UNetDriver* Net = World->NetDriver;
+    // Watching a replay: no game connection, only the replay's driver playing it back (it has a
+    // "server" connection then; while a match is being recorded it has none).
+    UDemoNetDriver* Demo = World->DemoNetDriver;
+    if (Demo && Demo->ServerConnection && (!Net || Net == Demo)) return ERole::Replay;
     if (!Net)                   return ERole::Menu;
     if (Net->ServerConnection)  return ERole::Client;
     return ERole::Server;
@@ -215,13 +276,21 @@ static void ModTick(float DeltaSeconds)
     const ERole Role = GetRole(World);
     if (Role != g_Role)
     {
-        Log("Role is now %s", Role == ERole::Server ? "SERVER" : Role == ERole::Client ? "CLIENT" : "MENU");
+        Log("Role is now %s", Role == ERole::Server ? "SERVER" : Role == ERole::Client ? "CLIENT" : Role == ERole::Replay ? "REPLAY" : "MENU");
+        if (g_Role == ERole::Client)
+        {
+            ReplayTrack::StopRecording();   // the match's skate track is finished
+            Client::LeftMatch();            // no skate HUD, Hall of Meat screen or sounds after the match
+        }
+        if (g_Role == ERole::Replay) ReplayTrack::PlaybackStop();
         g_Role = Role;
         XInputFix::SetServer(Role == ERole::Server);
+        if (Role == ERole::Server) NetGuard::InstallThrowGuard();
         if (Role == ERole::Client) Profiler::Start(GetCurrentThreadId());   // ModTick runs on the game thread
     }
 
     if (Role == ERole::Server) Server::Tick(World, DeltaSeconds);
+    if (Role == ERole::Client || Role == ERole::Replay) KimikoTails::Tick(World);
 }
 
 static void SafeTick(float DeltaSeconds)
@@ -311,13 +380,27 @@ static void SafeClientFrame(UCanvas* Canvas)
             XInputFix::SetSkating(true, GetCurrentThreadId());
             RawInputGuard::Install();
             RawInputGuard::BeginSkating();
+            OutfitPhysics::Install();
         }
+        OutfitPhysics::Frame();
+        if (g_Role != ERole::Server)
+            if (UWorld* World = UWorld::GetWorld())
+                FollowGameVolume(World, float(Dt));
         if (g_Role == ERole::Client)
             if (UWorld* World = UWorld::GetWorld())
                 Client::Tick(World, float(Dt));
+        // Watching a replay: the skating saved with it is put back on the player (ReplayTrack.cpp).
+        if (g_Role == ERole::Replay)
+            if (UWorld* World = UWorld::GetWorld())
+                ReplayTrack::PlaybackTick(World, float(Dt));
         LARGE_INTEGER Ticked;
         QueryPerformanceCounter(&Ticked);
-        Client::DrawHud(Canvas);
+        // The skate HUD only exists in a match: never in the lobby (it used to stay there after leaving
+        // a match mid-bail) and in replays only as the recorded HUD (ReplayTrack).
+        if (g_Role == ERole::Client)
+            Client::DrawHud(Canvas);
+        else if (g_Role == ERole::Replay)
+            ReplayTrack::DrawHud(Canvas);
         LARGE_INTEGER Done;
         QueryPerformanceCounter(&Done);
         g_FrameCost.HudMs += double(Done.QuadPart - Ticked.QuadPart) * 1000.0 / double(g_Frequency.QuadPart);
@@ -393,7 +476,7 @@ static void PinSkater(const UObject* Object, UFunction* Function)
         const int32 Current = Function ? Function->Name.ComparisonIndex : -1;
         g_Movers[(uint64_t(uint32_t(g_PrevFunctionName)) << 32) | uint32_t(Current)]++;
         t_InTick = true;
-        Character->K2_SetActorLocation(Pin, false, nullptr, true);
+        Character->K2_SetActorLocation(Pin, false, nullptr, !Avatar::OutfitPhysicsOn());
         t_InTick = false;
     }
     const ULONGLONG Now = GetTickCount64();
@@ -567,7 +650,7 @@ static void HookedProcessEvent(const UObject* Object, UFunction* Function, void*
         LogClientEmoteWindow(Object, Function);
     if (g_Role == ERole::Server && GetCurrentThreadId() == g_GameThread)
         LogServerEmoteCalls(Object, Function);
-    if (g_Role != ERole::Menu && GetCurrentThreadId() == g_GameThread)
+    if ((g_Role == ERole::Server || g_Role == ERole::Client) && GetCurrentThreadId() == g_GameThread)
         LogCheatCalls(Object, Function, Parms);
     if (g_Role == ERole::Client && GetCurrentThreadId() == g_GameThread)
     {
@@ -594,8 +677,8 @@ static void HookedProcessEvent(const UObject* Object, UFunction* Function, void*
         }
     }
     // BlueprintCanInteract called without its parameter buffer writes its answer through a null
-    // pointer: the hosted server crashed this way at 17:04:47 on 2026-10-10 (campfire) and on
-    // 2026-10-07 (gnome); the caller was ATLAS's Magnesium. Only that function is guarded: other
+    // pointer: the hosted server crashed this way at a campfire and at
+    // a gnome; the caller was ATLAS's Magnesium. Only that function is guarded: other
     // functions are called without a buffer on purpose (a first, wider guard broke the sky).
     if (Function && !Parms)
     {
@@ -686,6 +769,7 @@ static DWORD WINAPI Init(LPVOID)
         Log("Command line: %.900s", Cmd ? Cmd : "?");
     }
     NetGuard::Install();
+    Launchers::Install();
 
     void* Draw = reinterpret_cast<void*>(InSDKUtils::GetImageBase() + ViewportDrawOffset);
     if (MH_CreateHook(Draw, reinterpret_cast<void*>(&HookedViewportDraw), reinterpret_cast<void**>(&g_OriginalViewportDraw)) != MH_OK ||

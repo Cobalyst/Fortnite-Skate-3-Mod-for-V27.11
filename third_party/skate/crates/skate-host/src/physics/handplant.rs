@@ -44,8 +44,11 @@ pub(crate) struct Handplant {
     direction_count: i32,
     ik_blend: f32,
     ik_distance: f32,
-    ik_released: bool,
+    /// The hand has reached its spot on the edge (HandPlant+3056 bit 31: the sounds' hand contact).
+    pub ik_released: bool,
     ik_latched: bool,
+    /// Fortnite mod: audio surface of the edge the hand is planted on (HandPlant+2072).
+    pub audio_surface: u32,
 }
 impl Handplant {
     pub fn load(data: &skate_data::collections::Collections) -> Result<Self, String> {
@@ -76,6 +79,7 @@ impl Handplant {
             ik_distance: -1.0,
             ik_released: false,
             ik_latched: false,
+            audio_surface: 0,
         })
     }
     pub fn animation_thresholds(&self) -> [f32; 3] {
@@ -156,6 +160,7 @@ pub(super) fn ground_update(
         bevy::log::info!("HANDPLANT_SURFACE tick={} kind={:?} point={:?}",
             physics.ticks, surface.kind, candidate.point);
         if grind_surface::prepare(query).is_some() && surface.kind != GeometryType::Impossible {
+            skater.handplant.audio_surface = surface.audio_surface;
             skater.handplant.launch(
                 candidate,
                 com,

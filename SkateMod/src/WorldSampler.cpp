@@ -1,5 +1,7 @@
 ﻿#include "WorldSampler.h"
 #include "DropperWorld.h"
+#include "GroundColumn.h"
+#include "SDK/Landscape_classes.hpp"
 
 #include <unordered_map>
 #include <algorithm>
@@ -8,24 +10,16 @@
 
 using namespace SDK;
 
-static constexpr float Miss = std::numeric_limits<float>::quiet_NaN();
+using GroundColumn::Miss;
+using GroundColumn::LowStart;
+using GroundColumn::HighStart;
+using GroundColumn::OpenAirDepth;
+using GroundColumn::MinHeadroom;
+using GroundColumn::TallStart;
+using GroundColumn::MaxRise;
 
-// Low trace starts here above the feet: under most ceilings, above curbs and small steps.
-static constexpr float LowStart = 150.f;
-// High trace starts here above the feet: catches tall ledges, boxes and quarter pipes.
-static constexpr float HighStart = 500.f;
-// How far below the feet columns are traced.
+// How far below the feet columns are traced under the map (OpenAirDepth on top of it).
 static constexpr float Depth = 1500.f;
-// Open-air patches trace this far down: after a big launch the ground can be tens of metres
-// below the skater, and a patch that finds nothing leaves the old one (far behind) in place.
-static constexpr float OpenAirDepth = 20000.f;
-// A gap smaller than this between the high and low hit is solid, not headroom.
-static constexpr float MinHeadroom = 220.f;
-// Tall trace (solid walls) starts here above the feet: taller than Fortnite's rocks and cliffs.
-static constexpr float TallStart = 4000.f;
-// A surface found only from high above is used up to this far above the feet (a 12 m patch edge on
-// a 60-degree slope); anything higher is a structure overhead, not ground.
-static constexpr float MaxRise = 2200.f;
 // The skater counts as on top of the world when the first surface from high above is no higher
 // than this above its feet.
 static constexpr float OnTopTolerance = 60.f;
@@ -45,23 +39,83 @@ void WorldSampler::Begin(const FVector& InFeet, const FVector* Skater)
     bBusy = true;
 }
 
-// Names of what a trace hit: the component's owner, the component and (for static meshes) the mesh.
-static std::string HitNames(UPrimitiveComponent* Comp)
+static bool IsFoliage(const std::string& Names);
+static bool IsPlant(const std::string& Names);
+
+// What a trace hit: its names (the component's owner, the component and, for static meshes, the
+// mesh) and what they say. Looked up once per component (it was rebuilt for most hits: three name
+// lookups per trace, the "GetOwner" calls that doubled over a session in the health
+// log) and again as soon as the address belongs to another component: the map streams in and out
+// and player builds come and go, and a piece of ground at the address of a former tree was looked
+// through like that tree, a hole that came and went between sessions.
+namespace
 {
-    std::string Out;
-    if (!Comp) return Out;
-    // Built once per component (it was rebuilt for most hits: three name lookups per trace, the
-    // "GetOwner" calls that doubled over a session in the 2026-10-10 health log).
-    static std::unordered_map<const void*, std::string> Cache;
-    if (auto It = Cache.find(Comp); It != Cache.end()) return It->second;
-    if (Cache.size() > 50000) Cache.clear();
-    if (AActor* Owner = Comp->GetOwner()) Out += Owner->GetName() + " ";
-    Out += Comp->GetName();
-    if (Comp->IsA(UStaticMeshComponent::StaticClass()))
-        if (UStaticMesh* Mesh = static_cast<UStaticMeshComponent*>(Comp)->StaticMesh)
-            Out += " " + Mesh->GetName();
-    Cache.emplace(Comp, Out);
-    return Out;
+    struct HitInfo
+    {
+        // Whose entry this is.
+        int32 Index = -1, OwnerIndex = -1;
+        FName Name, OuterName;
+        const UObject* Outer = nullptr;
+        const UStaticMesh* Mesh = nullptr;
+        bool bMesh = false;
+
+        UPrimitiveComponent* Comp = nullptr;
+        std::string Names;
+        AActor* Owner = nullptr;
+        bool bFoliage = false, bPlant = false, bTree = false, bStair = false, bVolume = false, bLand = false;
+
+        bool Fits(const UPrimitiveComponent* Comp) const
+        {
+            return Comp->Index == Index && Comp->Name == Name && Comp->Outer == Outer &&
+                   (!Outer || (Outer->Index == OwnerIndex && Outer->Name == OuterName)) &&
+                   (!bMesh || static_cast<const UStaticMeshComponent*>(Comp)->StaticMesh == Mesh);
+        }
+    };
+    std::unordered_map<const void*, HitInfo> Infos;
+
+    const HitInfo& InfoOf(UPrimitiveComponent* Comp)
+    {
+        static const HitInfo Nothing;
+        if (!Comp) return Nothing;
+        HitInfo& I = Infos[Comp];
+        if (I.Index >= 0 && I.Fits(Comp)) return I;
+        I = {};
+        I.Comp = Comp;
+        I.Index = Comp->Index;
+        I.Name = Comp->Name;
+        I.Outer = Comp->Outer;
+        if (I.Outer) { I.OwnerIndex = I.Outer->Index; I.OuterName = I.Outer->Name; }
+        I.Owner = Comp->GetOwner();
+        if (I.Owner) I.Names += I.Owner->GetName() + " ";
+        I.Names += Comp->GetName();
+        I.bMesh = Comp->IsA(UStaticMeshComponent::StaticClass());
+        if (I.bMesh)
+        {
+            I.Mesh = static_cast<UStaticMeshComponent*>(Comp)->StaticMesh;
+            if (I.Mesh) I.Names += " " + I.Mesh->GetName();
+        }
+        std::string Lower = I.Names;
+        for (char& C : Lower) C = char(tolower(static_cast<unsigned char>(C)));
+        I.bFoliage = IsFoliage(I.Names);
+        I.bPlant = IsPlant(I.Names);
+        I.bTree = ShapeRails::IsPassThroughTree(Comp);
+        I.bStair = Lower.find("pbw") != std::string::npos && Lower.find("stair") != std::string::npos;
+        I.bVolume = I.Names.find("Volume") != std::string::npos;
+        I.bLand = Comp->IsA(ULandscapeHeightfieldCollisionComponent::StaticClass());
+        return I;
+    }
+}
+
+static const std::string& HitNames(UPrimitiveComponent* Comp) { return InfoOf(Comp).Names; }
+
+// The top of this one component at (X, Y), whatever lies over it. NaN: it is not there.
+static float TopOf(UPrimitiveComponent* Comp, float X, float Y, float Top, float Bottom)
+{
+    FVector At{}, Normal{};
+    FName Bone{};
+    FHitResult Hit{};
+    if (!Comp || !Comp->K2_LineTraceComponent(FVector{ X, Y, Top }, FVector{ X, Y, Bottom }, false, false, false, &At, &Normal, &Bone, &Hit)) return Miss;
+    return float(Hit.ImpactPoint.Z);
 }
 
 // Trees and other foliage: their canopy is high above open ground (and its collision is
@@ -75,6 +129,21 @@ static bool IsFoliage(const std::string& Names)
     for (const char* W : Words)
         if (N.find(W) != std::string::npos) return true;
     return false;
+}
+
+// The same without its false friends: "S_Sidewalk_Street_BLVD_Island" holds the word "tree", and
+// sidewalk pieces with a grass edge are no grass. (The ground rules of GroundColumn.h use this one;
+// the older rules keep IsFoliage as it is.)
+static bool IsPlant(const std::string& Names)
+{
+    std::string N = Names;
+    for (char& C : N) C = char(tolower(static_cast<unsigned char>(C)));
+    const auto Drop = [&N](const char* Word) {
+        for (size_t At; (At = N.find(Word)) != std::string::npos;) N.erase(At, strlen(Word));
+    };
+    Drop("street");
+    if (N.find("sidewalk") != std::string::npos) Drop("grass");
+    return IsFoliage(N);
 }
 
 void WorldSampler::NoteWall(const std::string& What)
@@ -91,8 +160,15 @@ float WorldSampler::TraceDown(UObject* WorldContext, float X, float Y, float Top
     if (bInside) *bInside = false;
     FHitResult Hit{};
     // Object dropper pieces reach the skate engine with their own Skate 3 collision.
-    const std::vector<AActor*>& Dropped = DropperWorld::Actors();
-    TArray<AActor*> Ignore(const_cast<AActor**>(Dropped.data()), int32(Dropped.size()), int32(Dropped.size()));
+    const std::vector<AActor*>* Out = &DropperWorld::Actors();
+    if (!LeftOut.empty())   // and the trees this column looks past (GroundColumn.h)
+    {
+        static std::vector<AActor*> Both;
+        Both = *Out;
+        Both.insert(Both.end(), LeftOut.begin(), LeftOut.end());
+        Out = &Both;
+    }
+    TArray<AActor*> Ignore(const_cast<AActor**>(Out->data()), int32(Out->size()), int32(Out->size()));
     const FVector Start{ X, Y, Top };
     const FVector End{ X, Y, Bottom };
     const FLinearColor Color{};
@@ -119,35 +195,17 @@ float WorldSampler::TraceDown(UObject* WorldContext, float X, float Y, float Top
 // player collision one smooth block. On top of the world the column grid looks through them so the
 // board rides only that block (added whole by ShapeRails); otherwise the grid's 50 cm samples of
 // the steps made the ramp choppy.
-static bool IsBuildStair(UPrimitiveComponent* Comp)
-{
-    static std::unordered_map<const void*, bool> Known;
-    auto It = Known.find(Comp);
-    if (It != Known.end()) return It->second;
-    std::string Name = HitNames(Comp);
-    for (char& C : Name) C = char(tolower(static_cast<unsigned char>(C)));
-    const bool bStair = Name.find("pbw") != std::string::npos && Name.find("stair") != std::string::npos;
-    if (Known.size() > 50000) Known.clear();
-    Known.emplace(Comp, bStair);
-    return bStair;
-}
+static bool IsBuildStair(UPrimitiveComponent* Comp) { return InfoOf(Comp).bStair; }
 
 float WorldSampler::TraceDownPastTrees(UObject* WorldContext, float X, float Y, float Top, float Bottom, bool* bInside) const
 {
     if (bInside) *bInside = false;
-    static std::unordered_map<const void*, bool> TreeComponents;  // name test once per component
     for (int Try = 0; Try < 4; Try++)
     {
         UPrimitiveComponent* Comp = nullptr;
         const float Z = TraceDown(WorldContext, X, Y, Top, Bottom, &Comp, bInside);
         if (std::isnan(Z) || !Comp) return Z;
-        auto It = TreeComponents.find(Comp);
-        if (It == TreeComponents.end())
-        {
-            if (TreeComponents.size() > 50000) TreeComponents.clear();
-            It = TreeComponents.emplace(Comp, ShapeRails::IsPassThroughTree(Comp)).first;
-        }
-        if (!It->second && !(bOnTop && IsBuildStair(Comp))) return Z;
+        if (!InfoOf(Comp).bTree && !(bOnTop && IsBuildStair(Comp))) return Z;
         // Passing through a tree or a player-built stair: starting inside it is not "inside
         // something solid" (the rock-face rule built 5 m walls under stairs from that).
         if (bInside) *bInside = false;
@@ -156,6 +214,94 @@ float WorldSampler::TraceDownPastTrees(UObject* WorldContext, float X, float Y, 
     }
     if (bInside) *bInside = false;
     return Miss;
+}
+
+// The traces of one column for GroundColumn.h. Whatever it leaves out is back with the next column.
+struct WorldSampler::ColumnTraces
+{
+    using Id = const HitInfo*;
+    struct Hit { float Z; bool bInside; Id What; };
+
+    WorldSampler& S;
+    UObject* Context;
+    float X, Y;
+
+    ColumnTraces(WorldSampler& InS, UObject* InContext, float InX, float InY) : S(InS), Context(InContext), X(InX), Y(InY) { S.LeftOut.clear(); }
+    ~ColumnTraces() { S.LeftOut.clear(); }
+
+    Hit Trace(float From, float To, bool bPawn)
+    {
+        UPrimitiveComponent* Comp = nullptr;
+        Hit H{ Miss, false, nullptr };
+        H.Z = S.TraceDown(Context, X, Y, From, To, &Comp, &H.bInside, bPawn);
+        if (Comp) H.What = &InfoOf(Comp);
+        return H;
+    }
+    Hit Down(float Top, float Bottom, bool bPawn) { return Trace(Top, Bottom, bPawn); }
+    Hit Up(float Bottom, float Top, bool bPawn) { return Trace(Bottom, Top, bPawn); }
+
+    bool IsTree(Id I) const { return I && I->bTree; }
+    bool IsPlant(Id I) const { return I && I->bPlant; }
+    bool IsStair(Id I) const { return I && I->bStair; }
+    bool IsVolume(Id I) const { return I && I->bVolume; }
+    bool IsLand(Id I) const { return I && I->bLand; }
+    bool LeaveOut(Id I)
+    {
+        if (!I || !I->Owner) return false;
+        S.LeftOut.push_back(I->Owner);
+        return true;
+    }
+    bool AnyLeftOut() const { return !S.LeftOut.empty(); }
+    float TopOf(Id I, float Top, float Bottom) const { return I ? ::TopOf(I->Comp, X, Y, Top, Bottom) : Miss; }
+    float Terrain() const
+    {
+        float Best = Miss;
+        for (const LandPiece& L : S.Land)
+        {
+            if (X < L.X0 || X > L.X1 || Y < L.Y0 || Y > L.Y1) continue;
+            const float Z = ::TopOf(L.Comp, X, Y, float(S.Feet.Z) + OpenAirDepth, float(S.Feet.Z) - OpenAirDepth);
+            if (!std::isnan(Z) && !(Z < Best)) Best = Z;
+        }
+        return Best;
+    }
+    void Wall(Id I) { if (I) S.NoteWall(I->Names); }
+};
+
+// The terrain's collision pieces around the patch (each is half a kilometre wide). They stream in and
+// out: pieces that are gone are dropped at every call, the list is made anew every few seconds.
+void WorldSampler::GatherLand(UObject* WorldContext)
+{
+    Land.erase(std::remove_if(Land.begin(), Land.end(), [](const LandPiece& L) {
+        return L.Index < 0 || L.Index >= UObject::GObjects->Num() || UObject::GObjects->GetByIndex(L.Index) != L.Comp;
+    }), Land.end());
+    const ULONGLONG Now = GetTickCount64();
+    const double Dx = Feet.X - LandAt.X, Dy = Feet.Y - LandAt.Y;
+    if (LandTime && Now - LandTime < 5000 && Dx * Dx + Dy * Dy < 10000.0 * 10000.0) return;
+    LandTime = Now;
+    LandAt = Feet;
+    const size_t Before = Land.size();
+    Land.clear();
+    TArray<AActor*> Proxies;
+    UGameplayStatics::GetAllActorsOfClass(WorldContext, ALandscapeProxy::StaticClass(), &Proxies);
+    for (int i = 0; i < Proxies.Num(); i++)
+    {
+        if (!Proxies[i]) continue;
+        const auto& Pieces = static_cast<ALandscapeProxy*>(Proxies[i])->CollisionComponents;
+        for (int k = 0; k < Pieces.Num(); k++)
+        {
+            ULandscapeHeightfieldCollisionComponent* C = Pieces[k];
+            if (!C) continue;
+            FVector At{}, Extent{};
+            float Round = 0.f;
+            UKismetSystemLibrary::GetComponentBounds(C, &At, &Extent, &Round);
+            const LandPiece L{ C, C->Index, float(At.X - Extent.X) - 1.f, float(At.Y - Extent.Y) - 1.f, float(At.X + Extent.X) + 1.f, float(At.Y + Extent.Y) + 1.f };
+            if (L.X1 < Feet.X - 12000.0 || L.X0 > Feet.X + 12000.0 || L.Y1 < Feet.Y - 12000.0 || L.Y0 > Feet.Y + 12000.0) continue;
+            Land.push_back(L);
+        }
+    }
+    static int Logged = 0;
+    if (Land.size() != Before && Logged++ < 30)
+        Log("[ground] %zu terrain pieces around (%.0f, %.0f), %d landscape parts in the world", Land.size(), Feet.X, Feet.Y, Proxies.Num());
 }
 
 bool WorldSampler::Step(UObject* WorldContext, int Budget)
@@ -199,7 +345,24 @@ bool WorldSampler::Step(UObject* WorldContext, int Budget)
             }
             else OnTopWhy = "nothing found";
         }
+        if (Infos.size() > 50000) Infos.clear();
+        // The better ground rules (GroundColumn.h) are for a skater under the open sky: nothing but
+        // trees above its feet. Under a roof, a bridge or a street it has slipped through
+        // (superdude) the older rules stay as they are.
+        bOpenSky = bAboveTerrain = false;
+        Repaired[0] = Repaired[1] = 0;
+        if (bOnTop && bGroundRepair)
+        {
+            GatherLand(WorldContext);
+            const float Sz = float(SkaterAt.Z);
+            ColumnTraces W(*this, WorldContext, float(SkaterAt.X), float(SkaterAt.Y));
+            const ColumnTraces::Hit Above = GroundColumn::Detail::Down(W, Sz + OpenAirDepth, Sz - OpenAirDepth, GroundColumn::Detail::Plants);
+            bOpenSky = std::isnan(Above.Z) || Above.Z < Sz + OnTopTolerance;
+            const float T = bOpenSky ? W.Terrain() : Miss;
+            bAboveTerrain = !std::isnan(T) && Sz >= T - OnTopTolerance;
+        }
     }
+    else if (bOpenSky && !bRefining) GatherLand(WorldContext);   // (pieces that streamed out since the last frame)
     if (Next == 0 && !bRefining && bHillsWhenOnTop)
     {
         static int LastOnTop = -1;
@@ -245,6 +408,16 @@ bool WorldSampler::Step(UObject* WorldContext, int Budget)
         const float X = float(Centre.X) - Half + I * Spacing;
         const float Y = float(Centre.Y) - Half + J * Spacing;
         const float FeetZ = float(Feet.Z);
+
+        if (bOpenSky)
+        {
+            ColumnTraces W(*this, WorldContext, X, Y);
+            GroundColumn::EWhy Why;
+            Working[size_t(I) * Size + J] = GroundColumn::Height(W, FeetZ, bAboveTerrain, Why);
+            if (Why == GroundColumn::EWhy::Terrain) Repaired[0]++;
+            if (Why == GroundColumn::EWhy::Stacked) Repaired[1]++;
+            continue;
+        }
 
         bool bLowInside = false, bHighInside = false;
         float Low = TraceDownPastTrees(WorldContext, X, Y, FeetZ + LowStart, FeetZ - ColumnDepth, &bLowInside);
@@ -303,7 +476,7 @@ bool WorldSampler::Step(UObject* WorldContext, int Budget)
                     const float Under = TraceDown(WorldContext, X, Y, Height + 30.f, Tall + 1.f, nullptr, &bUnderInside);
                     // A hit at the top itself is that surface seen from below (landscape is solid
                     // from both sides), not an underside: a hill read that way became a 64 m pit
-                    // (2026-10-08 18:49 Tilted hillside). A real slab's underside is lower.
+                    // (a hillside at Tilted). A real slab's underside is lower.
                     if (std::isnan(Under) || bUnderInside || Under >= Tall - 0.5f)
                     {
                         Height = Tall;
@@ -352,10 +525,17 @@ bool WorldSampler::Step(UObject* WorldContext, int Budget)
     // Ledge refinement: a few short traces per edge point, spread over frames like the columns.
     if (!bRefining)
     {
+        if (Repaired[0] + Repaired[1] > 0)
+        {
+            static int Patches = 0;
+            if (Patches++ < 40 || Patches % 50 == 0)
+                Log("[ground] patch at (%.0f, %.0f, %.0f): %d columns lifted from below the terrain, %d gaps in stacked pieces closed (patch %d with repairs)",
+                    Feet.X, Feet.Y, Feet.Z, Repaired[0], Repaired[1], Patches);
+        }
         // Hairline seams: a column that lands exactly on the crack between two build pieces (two
         // floors, a floor and a stair) traces straight through it to whatever is far below, a
-        // 50 cm pit across the floor that the wheels dropped into and fell through (2026-10-08
-        // 20:20, sky base floors). One column lower than (or missing between) two neighbours on
+        // 50 cm pit across the floor that the wheels dropped into and fell through (sky
+        // base floors). One column lower than (or missing between) two neighbours on
         // opposite sides that agree with each other is filled at their height. On top of the map
         // only: under it (superdude) the columns are untouched.
         if (bOnTop)
@@ -644,8 +824,8 @@ void WorldSampler::BuildRailChains()
 
 // Player-built stairs ride as smooth ramps, but the ground grid traces through them, so the
 // floor piece at the top of a flight (and the ground at its foot) looked like a ledge: a grind
-// rail along it caught the board / threw it into the air rolling from the floor onto the stairs
-// (2026-10-08 17:45 clip). Rail pieces running ACROSS a ramp's slope within 50 cm of it and
+// rail along it caught the board / threw it into the air rolling from the floor onto the stairs.
+// Rail pieces running ACROSS a ramp's slope within 50 cm of it and
 // within 40 cm of its height are dropped (the surface continues there); rails along a ramp's
 // sides stay grindable. On top of the map only.
 void WorldSampler::DropRailsAcrossStairEnds()

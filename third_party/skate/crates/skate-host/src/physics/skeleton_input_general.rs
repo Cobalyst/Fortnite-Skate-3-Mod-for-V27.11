@@ -8,7 +8,7 @@ use skate_core::{
         drive_parameters::{RetailDriveParams, RetailDriveType},
         rigid_body::RetailSimulationStep,
         skeleton_animation_record::AnimationPartTransform as Transform,
-        skeleton_body::{SkeletonDrives, SkeletonTargetInput},
+        skeleton_body::{FlightLimits, SkeletonDrives, SkeletonTargetInput},
         skeleton_general,
     },
     player::input_phase::ProcessedPhysicsInput,
@@ -65,6 +65,7 @@ impl SkeletonInputRuntime {
                 teleporting: self.teleporting,
             },
             owners.body,
+            flight_limits(p),
         );
         self.animation_board_to_physics = target.animation_board_to_physics;
         self.extra_target_positions = [
@@ -134,6 +135,30 @@ impl SkeletonInputRuntime {
         self.reset_local_hips = observation.local_hips;
         owners.pose_errors.reset_history();
     }
+}
+
+/// (Fortnite mod) A fall of more than five seconds goes past two limits of the original; Skate 3 ends the fall first.
+/// Above 60 m/s every step is longer than a metre, which the original takes for a teleport: the body's speed became 0
+/// at every tick, its arms jittered and the landing check saw no impact. Above 40 m/s the two bodies that follow the
+/// centre of mass fell behind; on foot that ends the flight in the air (reason 32). In the air, and only beyond the
+/// speeds Skate 3 reaches, the limits follow the skater's own speed.
+fn flight_limits(p: &ProcessedPhysicsInput) -> FlightLimits {
+    let mut limits = FlightLimits::ORIGINAL;
+    let on_foot = p.state_2508 == 501;
+    if on_foot || matches!(p.state_2508, 200 | 201) {
+        let speed = |v: [u32; 4]| {
+            let v = v.map(f32::from_bits);
+            (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+        };
+        let fastest = speed(p.vectors_400_416[0]).max(speed(p.vectors_544_560_592_608[3]));
+        if fastest > 50.0 {
+            limits.step = 1.25 * fastest / 60.0;
+        }
+        if on_foot && fastest > limits.follow_speed {
+            limits.follow_speed = 1.25 * fastest;
+        }
+    }
+    limits
 }
 
 pub(super) fn restore_board_target_drives(drives: &mut SkeletonDrives) {

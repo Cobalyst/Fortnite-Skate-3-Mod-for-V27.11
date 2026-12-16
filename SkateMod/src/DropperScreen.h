@@ -50,4 +50,9 @@ namespace DropperScreen
 
     // Session marker menu "Reset All Objects" (LB + Y): removes every dropped object.
     void ResetAllObjects();
+
+    // The match is over: its world goes and the dropped objects with it. The next match starts without them (they
+    // used to stay in the list: solid there, but not to be seen), and an open dropper closes without putting
+    // anything back into that world.
+    void Forget();
 }

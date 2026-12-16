@@ -29,6 +29,11 @@ pub mod options {
     /// on Normal / Hardcore (PerfectBodyFlips off: keep rotating while held) instead of Easy's
     /// single timed rotation. Only that one physics_mode field changes.
     pub static MULTI_BODY_FLIPS: AtomicBool = AtomicBool::new(false);
+    /// The mod's high fall key. Off: a very high fall ends in the air, the skater goes limp (Skate 3's
+    /// own rule on foot; the mod applies it on the board too). On: the skater stays on the board or on
+    /// its feet until it touches the ground. Landing or bailing there is up to the game's own landing
+    /// checks, which do not read this. On at the start, like the mod's setting.
+    pub static HIGH_FALL_STAY: AtomicBool = AtomicBool::new(true);
     /// The on-foot D-pad gestures (Skate 3 lets the player pick four of its 37): catalog indices
     /// for Up, Down, Left, Right, set by the mod from mod_settings.txt.
     pub static GESTURES: [std::sync::atomic::AtomicU32; 4] = [

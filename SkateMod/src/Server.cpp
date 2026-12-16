@@ -8,6 +8,7 @@
 #include "Common.h"
 #include "Share.h"
 #include "EmoteHold.h"
+#include "Launchers.h"
 #include "DropperWorld.h"
 #include "RawInputGuard.h"
 
@@ -78,7 +79,7 @@ namespace
     float PruneTimer = 0;
 
     // Diagnostics only (reads, never writes): ATLAS's "cheat pausesafezone" sometimes stops
-    // holding (the storm moved on 2.5 and 8 min after the command on 2026-10-08, held 10+ min in
+    // holding (the storm moved on 2.5 and 8 min after the command, and held 10+ min in
     // other matches). Logs the storm's pause flag and timers whenever they change, plus the
     // server's longest frame gap since the last line, so the next time it happens the log shows
     // what changed and whether the server was hitching.
@@ -255,8 +256,9 @@ void Server::Tick(UWorld* World, float Dt)
         const bool Skating = bHuman && bShared && Shared.Skating;
         if (Skating)
         {
-            // Follow the client's skater exactly (its movement networking is paused while skating).
-            FortPawn->K2_SetActorLocationAndRotation(FVector{ Shared.X, Shared.Y, Shared.Z }, FRotator{ 0.0, Shared.Yaw, 0.0 }, false, nullptr, true);
+            // Follow the client's skater exactly (its movement networking is paused while skating). Right after a
+            // rift took the pawn, the skater follows the pawn instead.
+            Launchers::Follow(FortPawn, Shared);
             // Walking with the movement component switched off: Fortnite's emote ability
             // cancels itself unless the pawn is on the ground and still (MOVE_None counts as
             // neither), and an inactive component never moves the teleported pawn itself.
@@ -269,6 +271,7 @@ void Server::Tick(UWorld* World, float Dt)
         else if (Info.Skating && bHuman)
         {
             // Skating just ended: carry on with the exit momentum until the client's moves resume.
+            Launchers::Unfollow();
             Move->Activate(true);
             Move->SetMovementMode(EMovementMode::MOVE_Falling, 0);
             Move->Velocity = FVector{ Shared.VelX, Shared.VelY, Shared.VelZ };
@@ -279,6 +282,17 @@ void Server::Tick(UWorld* World, float Dt)
             EmoteHold::WhileSkating(PC, FVector{ Shared.X, Shared.Y, Shared.Z }, Info.Emotes, "server");
         else if (Info.Skating)
             EmoteHold::Release(PC, Info.Emotes, "server");
+        // The client's stop key, or its skater bailed: the server's copy of the emote ends too.
+        if (bHuman)
+        {
+            static LONG Seen = EmoteStopsAsked();
+            const LONG Asked = EmoteStopsAsked();
+            if (Asked != Seen)
+            {
+                Seen = Asked;
+                EmoteHold::Stop(FortPawn, "server", "asked by the client");
+            }
+        }
         if (Skating && !Info.Skating)
             Log("Player %d started skating: fall damage off", i);
         if (!Skating && Info.Skating)

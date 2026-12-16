@@ -58,6 +58,9 @@ pub(crate) struct SkaterRuntime {
     pub wipeout_state: super::wipeout_states::WipeoutState,
     pub respawn: super::respawn::Runtime,
     pub teleport_state: super::teleport_state::Runtime,
+    /// Fortnite mod: a push (launch pad, bouncer) for the next tick, and what the last one did.
+    pub launch: Option<super::player_state::LaunchRequest>,
+    pub launch_report: Option<super::player_state::LaunchReport>,
     pub skeleton: SkeletonBody,
     pub skeleton_joints: SkeletonJoints,
     pub skeleton_drives: SkeletonDrives,
@@ -260,6 +263,8 @@ impl SkaterRuntime {
             handplant: super::handplant::Handplant::load(&data)?,
             wipeout: super::wipeout::Wipeout::load(&data)?,
             wipeout_state,
+            launch: None,
+            launch_report: None,
             teleport_state: super::teleport_state::Runtime::new(
                 super::teleport_state::Checkpoint {
                     transform: spawn,

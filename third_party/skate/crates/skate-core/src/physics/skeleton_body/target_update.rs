@@ -28,6 +28,17 @@ pub struct SkeletonTargetInput<'a> {
     ///Skeleton16508.
     pub teleporting: bool,
 }
+///Two limits of the original. Fortnite mod: more than that only in a fall longer than any in Skate 3.
+#[derive(Clone, Copy, Debug)]
+pub struct FlightLimits {
+    ///82BE18A0: a target that moves further than this in one tick (m) has teleported.
+    pub step: f32,
+    ///82BE18B8: the fastest the two bodies that follow the centre of mass move (m/s).
+    pub follow_speed: f32,
+}
+impl FlightLimits {
+    pub const ORIGINAL: Self = Self { step: 1.0, follow_speed: 40.0 };
+}
 #[derive(Clone, Copy, Debug)]
 pub struct ExtraTargetPositions {
     ///Skeleton11632,11648,11664 respectively.
@@ -60,16 +71,17 @@ impl SkeletonTargets {
         &mut self,
         input: SkeletonTargetInput<'_>,
         skeleton: &mut SkeletonBody,
+        limits: FlightLimits,
     ) -> SkeletonTargetUpdate {
         let previous = self.transform(0)[3];
         let animation_board_to_physics = self.update_hook_positions(&input);
         let hips = self.transform(0)[3];
         let change = std::array::from_fn(|i| previous[i] - hips[i]);
         let positions =
-            self.update_extra_targets(skeleton, input.com_frame, input.lifted_com_frame);
+            self.follow_com(skeleton, input.com_frame, input.lifted_com_frame, limits.follow_speed);
         //82BE18A0 checks strictly greater; unordered distance alone does not
         //force this returnfalse. Preserve the independent teleport byte test.
-        let continuous = !input.teleporting && !(dot3(change, change) > 1.0);
+        let continuous = !input.teleporting && !(dot3(change, change) > limits.step * limits.step);
         SkeletonTargetUpdate {
             animation_board_to_physics,
             positions,
@@ -84,6 +96,15 @@ impl SkeletonTargets {
         skeleton: &mut SkeletonBody,
         com_frame: &Transform,
         lifted_com_frame: &Transform,
+    ) -> ExtraTargetPositions {
+        self.follow_com(skeleton, com_frame, lifted_com_frame, FlightLimits::ORIGINAL.follow_speed)
+    }
+    fn follow_com(
+        &mut self,
+        skeleton: &mut SkeletonBody,
+        com_frame: &Transform,
+        lifted_com_frame: &Transform,
+        follow_speed: f32,
     ) -> ExtraTargetPositions {
         self.set_transform(2, *lifted_com_frame);
         self.set_transform(3, *com_frame);
@@ -102,7 +123,7 @@ impl SkeletonTargets {
                 (target[1] - current[1]) * 60.0,
                 (target[2] - current[2]) * 60.0,
             );
-            skeleton.bodies_mut()[part].rates.linear_velocity = clamp_length(velocity, 40.0);
+            skeleton.bodies_mut()[part].rates.linear_velocity = clamp_length(velocity, follow_speed);
         }
         positions
     }

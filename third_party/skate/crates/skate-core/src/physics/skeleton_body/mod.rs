@@ -15,7 +15,7 @@ pub use drive_frames::{bone_drive_frames, prepare_bone_drive_frames};
 mod targets;
 pub use targets::{SkeletonTargets, TARGET_COUNT};
 mod target_update;
-pub use target_update::{SkeletonTargetInput, SkeletonTargetUpdate, ExtraTargetPositions};
+pub use target_update::{SkeletonTargetInput, SkeletonTargetUpdate, ExtraTargetPositions, FlightLimits};
 mod drives;
 pub use drives::{SkeletonDriveSettings, BoneDrives, SkeletonDrives, SkeletonDriveIdentity, SkeletonDriveBatch};
 mod collision_mode;

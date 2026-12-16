@@ -20,4 +20,6 @@ namespace SkateCamera
     // Skate 3's Hall of Meat colour grade (post_fx colour_matrix_hall_of_meat: saturation 0.5,
     // multiply (1, 1, 1.2)) on the skate camera, blended by Weight 0..1.
     void SetHomGrade(float Weight);
+    // The match is over: drop the camera without touching it (it is destroyed with its world).
+    void Forget();
 }

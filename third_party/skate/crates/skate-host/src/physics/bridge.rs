@@ -25,6 +25,7 @@ pub struct Session {
     hom: Option<super::hall_of_meat::HallOfMeat>,
     /// Skate 3's physics-side audio publication (the mod's audio port reads it).
     audio: Option<super::audio_output::AudioOutput>,
+    sound: Option<super::audio_output::SoundOutput>,
     audio_tick: u64,
 }
 pub use super::dmo::{DmoGrabSpline, DmoSpec, DmoVolume};
@@ -167,6 +168,9 @@ impl Session {
             audio: skate_data::collections::Collections::load(root)
                 .ok()
                 .map(|data| super::audio_output::AudioOutput::load(&data)),
+            sound: skate_data::collections::Collections::load(root)
+                .ok()
+                .map(|data| super::audio_output::SoundOutput::load(&data)),
             audio_tick: 0,
             hom: match skate_data::collections::Collections::load(root)
                 .and_then(|data| super::hall_of_meat::Tuning::load(&data))
@@ -237,10 +241,60 @@ impl Session {
         for body in self.physics.board.bodies_mut().iter_mut() {
             add(&mut body.rates.linear_velocity);
         }
-        add(&mut self.physics.board.hook_mut().body.rates.linear_velocity);
+        // Not the board's hook: that is a fixed animation target (no mass, never integrated and never
+        // reset by a teleport), so a speed given to it stayed for the rest of the session and pulled
+        // the carried board, and with it the arm, away from the skater.
         for body in self.skater.skeleton.bodies_mut().iter_mut() {
             add(&mut body.rates.linear_velocity);
         }
+    }
+    /// A launch pad, bouncer or the like pushes the skater on the next tick. `velocity` (skate space, m/s)
+    /// replaces the skater's own speed or adds to it. It is the speed the launcher gives under `gravity`
+    /// (m/s², positive): scaled here, so that the skater flies the same path under Skate 3's gravity.
+    pub fn launch(&mut self, velocity: [f32; 3], replace_horizontal: bool, replace_vertical: bool, gravity: f32) {
+        let scale = if gravity > 0. { (self.gravity() / gravity).sqrt() } else { 1. };
+        self.skater.launch = Some(super::player_state::LaunchRequest {
+            velocity: velocity.map(|v| v * scale),
+            replace_horizontal,
+            replace_vertical,
+            waited: 0,
+        });
+    }
+    /// The pull on the board and the skater's body, m/s² (positive).
+    pub fn gravity(&self) -> f32 {
+        -self.physics.settings.step.simulation.gravity_acceleration.y
+    }
+    /// What the last launch did, once, for the log.
+    pub fn take_launch_report(&mut self) -> Option<String> {
+        let r = self.skater.launch_report.take()?;
+        let speed = |v: [f32; 3]| format!("{:.1} m/s along, {:.1} up", v[0].hypot(v[2]), v[1]);
+        Some(format!("launched: {:?} at {} -> {:?} at {}", r.from, speed(r.before), r.to, speed(r.after)))
+    }
+    /// A freshly loaded session takes the old one's place (the mod's reset key, or a rebuild after the
+    /// physics failed): the ground and rails under the skater, the placed props where they are now and
+    /// the player's session marker come along. Nothing the physics, animation or tricks built up does.
+    pub fn take_over(&mut self, old: &mut Session) -> Result<(), String> {
+        std::mem::swap(&mut self.markers, &mut old.markers);
+        self.markers.suspend();
+        let props: Vec<DmoSpec> = old
+            .physics
+            .dmos
+            .items
+            .iter()
+            .filter(|d| d.model_pose().is_finite())
+            .map(|d| {
+                let m = d.model_pose();
+                let mut spec = d.spec.clone();
+                spec.rotation = [m.x_axis.truncate().to_array(), m.y_axis.truncate().to_array(), m.z_axis.truncate().to_array()];
+                spec.position = m.w_axis.truncate().to_array();
+                spec
+            })
+            .collect();
+        if let Some((world, grind)) = old.physics.static_ground()? {
+            self.physics.install_world(world, std::sync::Arc::clone(&grind))?;
+            self.skater.trajectory.bind_grind_world(grind);
+        }
+        if props.is_empty() { Ok(()) } else { self.physics.set_dmos(props) }
     }
     pub fn collect(&mut self, frame: InputFrame, dt: f32) {
         self.input.collect(frame.samples);
@@ -258,11 +312,18 @@ impl Session {
         if let Some(audio) = self.audio.as_mut() {
             audio.update(self.audio_tick, &self.physics, &self.skater);
         }
+        if let Some(sound) = self.sound.as_mut() {
+            sound.update(self.audio_tick, &self.physics, &self.skater);
+        }
         Ok(())
     }
     /// Skate 3's physics-side audio data after the last tick.
     pub fn audio(&self) -> super::audio_output::AudioFrame {
         self.audio.as_ref().map(|a| a.frame).unwrap_or_default()
+    }
+    /// The inputs of Skate 3's own sound program after the last tick.
+    pub fn sound(&self) -> super::audio_output::SoundFrame {
+        self.sound.as_ref().map(|a| a.frame).unwrap_or_default()
     }
     /// Hall of Meat: feed the scorer this tick's skeleton contact forces and publish its
     /// injuries (kind 7: text "bone|level", value points) and results (kind 8: text lines,

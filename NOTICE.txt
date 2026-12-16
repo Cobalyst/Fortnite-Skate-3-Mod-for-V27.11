@@ -12,7 +12,8 @@ content belongs to its owners.
 Game content
 --------------------------------------------------------------------------------
 No Fortnite or Skate 3 files are included in this mod. The setup program builds the Skate 3 data the
-mod uses from the player's own copy of Skate 3, on the player's own PC. Fortnite itself is never
+mod uses from the player's own copy of Skate 3, on the player's own PC. That includes the part of Skate 3's
+program that makes its sounds: the mod only holds the machine that runs it. Fortnite itself is never
 modified on disk.
 
 --------------------------------------------------------------------------------
@@ -33,8 +34,16 @@ MinHook (inside bin\SkateMod.dll)
 miniaudio (inside bin\SkateMod.dll)
   By David Reid. Public domain (Unlicense) or MIT No Attribution: licenses\miniaudio.txt
 
+XMA sound decoder (inside bin\SkateMod.dll and setup\lib\ppcemu.dll)
+  SkateMod\src\sound\XmaDecoder.* and XmaTables.h in the source code: based on FFmpeg's wmaprodec.c and
+  wmaprodata.h. Copyright (c) 2007 Baptiste Coudurier, Benjamin Larsson, Ulion; (c) 2008-2011 Sascha Sommer,
+  Benjamin Larsson. GNU Lesser General Public License, version 2.1 or later: licenses\FFmpeg-LGPL-2.1.txt
+  The complete source code of both DLLs, with everything needed to build them with a changed version of
+  this part, is at https://github.com/Cobalyst/Fortnite-Skate-3-Mod-for-V27.11
+
 References read during development (nothing of theirs is included): OpenSAGE (the APT ActionScript
-opcode set), Xenia (Xbox 360 tiled texture addressing), vgmstream (EA audio formats), Ghidra.
+opcode set), Xenia (Xbox 360 tiled texture addressing, the numbers of the
+console's system functions), vgmstream (EA audio formats), Ghidra.
 
 --------------------------------------------------------------------------------
 Third-party programs used by the setup (setup\)

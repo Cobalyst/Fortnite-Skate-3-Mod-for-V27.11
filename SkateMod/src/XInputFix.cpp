@@ -47,7 +47,7 @@ namespace
     // Real XInput calls are shared (GetState below): with the Bluetooth pad in use each one takes
     // milliseconds. Readings are passed through unchanged (no mapping or dead-zone changes).
     // Lock: the real calls, one at a time (never waited for once a slot has a reading);
-    // CacheLock: the copies. (A dedicated reader thread polling at 125 Hz was tried on 2026-10-10:
+    // CacheLock: the copies. (A dedicated reader thread polling at 125 Hz was tried:
     // more real reads, and the game fell to 10 fps the moment the pad was used.)
     CRITICAL_SECTION Lock;
     SRWLOCK CacheLock = SRWLOCK_INIT;
@@ -56,7 +56,7 @@ namespace
     ULONGLONG EmptyAt[4] = {};    // tick of the last "not connected" answer (0 = never asked)
 
     // Frozen pad: after an AMD Instant Replay save (Ctrl+Shift+S) the Bluetooth pad kept
-    // answering with the same packet forever (2026-10-07 20:53 and 00:05 logs) while the
+    // answering with the same packet forever while the
     // keyboard worked. When a connected pad's packet number has not changed for 10 s, XInput is
     // switched off and on again (XInputEnable), which makes it read the device afresh: at most
     // once per freeze (at 3 s and every 3 s a still pad was re-enabled hundreds of times).
@@ -160,7 +160,7 @@ namespace
         // Unchanging data is also what XInput gives while the game itself has switched it off (an
         // unfocused window, e.g. the ATLAS server running in the background). Switching it back on
         // there let controller presses reach that process: the Y button resumed a paused storm on
-        // the server (2026-10-09). Only a focused game that wants input gets the kick.
+        // the server. Only a focused game that wants input gets the kick.
         if (!Modules[M].bGameEnabled || !GameWindowFocused()) return;
         LastKick[Slot] = Now;
         KickedThisFreeze[Slot] = true;
@@ -294,7 +294,7 @@ namespace
         // A real read only when the last one is older than FreshMs and no other thread is in the
         // middle of one; otherwise the last reading at once. Fortnite reads the pad every frame
         // on the game thread, so the skate engine's and the dropper's reads ride on those instead
-        // of adding their own slow ones (2026-10-10: with the Bluetooth pad in use a real read
+        // of adding their own slow ones (with the Bluetooth pad in use a real read
         // takes 2-6 ms, up to 30+; serialised behind the skate engine's reads, Fortnite's own read
         // each frame waited, and skate mode fell to 10-20 fps while Fortnite mode was fine).
         const long long Now = Us();
@@ -328,7 +328,7 @@ namespace
         // While skating, Fortnite's own reads (its game thread) get a neutral pad: the skate controls
         // also drove Fortnite's actions on the hidden character (triggers = pickaxe swings / fire /
         // aim-down-sights with aim assist, sticks and buttons = sprint, jump, crouch...), which
-        // piled up the longer the pad was used (2026-10-10: 12-18 fps with the pad, 60-70 with the
+        // piled up the longer the pad was used (12-18 fps with the pad, 60-70 with the
         // keyboard). The skate engine (its own thread) and the mod's own reads keep the real pad.
         else if (Result == ERROR_SUCCESS && bSkating && !tModRead && GetCurrentThreadId() == GameThreadId) Neutral(Slot, State);
         return Result;

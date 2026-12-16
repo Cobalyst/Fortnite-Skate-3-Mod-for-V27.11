@@ -4,13 +4,13 @@ target/
 bin/*.dll
 bin/*.exe
 bin/*.pdb
+setup/lib/*.dll
 # generated from the game, never commit
 SDK/
 # made by the setup program from the player's Skate 3
-skate-data/*
-!skate-data/settings/
-!skate-data/sounds/
-!skate-data/hud/
+skate-data/
+# the player's own skating for Fortnite's replays
+Replays/
 setup/python/
 setup/vgmstream/
 setup/skate-convert/

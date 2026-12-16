@@ -3,8 +3,8 @@
 //! once per completed physical/animation publication; rendering only presents it.
 use std::path::Path;
 use bevy::prelude::Resource;
-use skate_core::{camera::{CameraFrame, CameraMan, CompassSettings, ManagerSettings,
-    MovingObstacleProvider, ShakeSamples, SimulationRateRequest, SlowMotionSettings},
+use skate_core::{camera::{CameraFrame, CameraMan, CompassSettings, ManagerSettings, ManagerSubject,
+    MovingObstacleProvider, ShakeSamples, ShotDatabase, SimulationRateRequest, SlowMotionSettings},
     physics::board_world::BoardWorld, point_graph::PointGraph};
 use skate_data::collections::Collections;
 use super::{collision::CameraCollision, graph::CameraGraph, graph_subject::CameraGraphEnvironment,
@@ -77,9 +77,12 @@ impl CameraRuntime {
                 previous.tick, snapshot.tick,
             ));
         }
+        let stepped_on = snapshot.graph.ground_mount && snapshot.subject.rig.off_board == 0
+            && self.latest_subject.is_some_and(|last| last.subject.rig.off_board != 0);
         self.latest_subject = Some(snapshot);
         let mut subject = self.subject.publish(snapshot, &self.manager, self.compass_settings)?;
         self.manager.prepare(&subject, self.settings);
+        if stepped_on { self.hand_over_ground_mount(&subject)?; }
         let requests = self.graph.update(dt, &mut self.manager, &subject,
             snapshot.graph, environment, &self.shots)?;
         self.simulation_rate_requests.extend(requests);
@@ -110,5 +113,18 @@ impl CameraRuntime {
         }
         self.frame = Some(frame);
         Ok(frame)
+    }
+
+    /// Every other mount hops, so its camera goes through `offboard_low_air`
+    /// and the tracked point's drop from the body to the deck is followed with
+    /// that shot's smoothing. Laying the board down and stepping on it has no
+    /// air phase: the near-instant on-foot smoothing carried over and the
+    /// camera dived. Restart the on-foot shot as a hop's landing does.
+    fn hand_over_ground_mount(&mut self, subject: &ManagerSubject) -> Result<(), String> {
+        self.manager.shots.interpolated.smoothing = self.shots.load("offboard_low_air")?.shot.smoothing;
+        let shot = self.manager.shots.current().name.clone();
+        self.manager.set_shot(&shot, true, subject, &self.shots)?;
+        self.manager.shots.apply_graph_transition(1.0, -1.0); // Default_cameragraph OffBoard/Default
+        Ok(())
     }
 }

@@ -135,6 +135,7 @@ fn air_post_does_not_deduplicate_repeated_request_31() {
     let mut r = Requests::new();
     s.post_physics(
         PostInput {
+            stay_until_ground: false,
             flags_2484: 0,
             state_timer_2664: 0.,
             forward_224: [0., 0., 1., 0.],

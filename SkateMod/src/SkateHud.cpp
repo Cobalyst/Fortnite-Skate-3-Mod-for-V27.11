@@ -130,7 +130,10 @@ namespace SkateHud
         // Re-enable the display (Stop's ScreenShow(false) cleared mForceShow) but keep it hidden:
         // like in Skate 3 the HUD appears with the first trick (RefreshTrickName plays "intro").
         if (bLoaded && !bFirst)
+        {
             Movie.Set(Movie.Get(Apt::Value::Object(Movie.Global()), "trickdisplay2"), "mForceShow", Apt::Value::Boolean(true));
+            SetState(10);   // the last line's multiplier off the badge (Update only sends changes)
+        }
     }
 
     bool Driver::DisplayOpen()

@@ -118,6 +118,15 @@ typedef bool        (*sk_activate_fn)(SkEngine*, const float* position, float ya
 typedef bool        (*sk_step_fn)(SkEngine*, float dt, const SkPad* pad, SkState* out);
 typedef bool        (*sk_suspend_fn)(SkEngine*);
 typedef bool        (*sk_set_paused_fn)(SkEngine*, bool paused);  // freeze / resume the active skater
+// The reset key: a spare skate session takes over at the same spot; sk_resets counts up when it has
+// (at once, or when the spare has finished loading in the background).
+typedef bool        (*sk_reset_fn)(SkEngine*);
+typedef uint32_t    (*sk_resets_fn)(const SkEngine*);
+
+// A launch pad, bouncer or the like pushes the active skater. velocity: Unreal cm/s; replace: bit 0 = it replaces the
+// skater's own horizontal speed, bit 1 = its vertical speed (otherwise it is added); gravity: cm/s2 the launcher was
+// made for (the speed is scaled so that the path is the same under Skate 3's gravity).
+typedef bool        (*sk_launch_fn)(SkEngine*, const float* velocity, uint32_t replace, float gravity);
 
 // Object-dropper DMOs (rigid bodies in the board's island). Pose: Unreal cm + quaternion; model
 // data: Skate 3's own (model space, metres, Y up) from the object's files.
@@ -176,6 +185,22 @@ struct SkAudio
     uint8_t  board_slide;       // deck scraping in a wipeout / off the board: 1 upside down, 2 on its side
 };
 typedef bool        (*sk_get_audio_fn)(const SkEngine*, SkAudio* out);
+// The inputs of Skate 3's own sound program: the fields its audio filler (8274F410, every tick) and
+// record filler (8277E688, every frame) read from the retail physics output blocks ("bundles").
+struct SkSoundSlot
+{
+    uint8_t  bundle;    // block 0..18; 0xff: the camera (right, up, forward, position in skate space: 12 floats)
+    uint8_t  size;      // 1, 2 or 4 bytes, big-endian in the game's memory
+    uint16_t offset;    // in the block
+};
+struct SkSound
+{
+    uint64_t tick;
+    uint32_t count;
+    uint32_t values[320];   // in the order of sk_sound_layout
+};
+typedef uint32_t    (*sk_sound_layout_fn)(SkSoundSlot* out, uint32_t max);   // the count; 0 before the first tick
+typedef bool        (*sk_pop_sound_fn)(SkEngine*, SkSound* out);             // one physics tick, oldest first
 typedef const char* (*sk_trick_identifier_fn)(int32_t id);
 typedef bool        (*sk_get_hud_fn)(const SkEngine*, SkHud* out);
 typedef bool        (*sk_pop_hud_event_fn)(SkEngine*, SkHudEvent* out);

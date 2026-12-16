@@ -4,13 +4,18 @@
 
 use crate::convert::{self, skate_matrix_to_ue, skate_to_ue};
 use crate::{SkPad, SkState, log};
-use skate_host::audio_output::AudioFrame;
+use skate_host::audio_output::{AudioFrame, SoundFrame};
 use skate_host::bridge::{CollisionBuilder, ControllerTransport, Controls, Hud, HudEvent, InputFrame, PreparedCollision, Session};
+use std::os::windows::io::AsRawHandle;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// Ticks of sound input kept for the game thread (about half a second).
+const SOUND_QUEUE: usize = 32;
 
 pub enum Job {
     Activate([f32; 3], f32, [f32; 3], mpsc::Sender<Result<(), String>>),
@@ -23,6 +28,11 @@ pub enum Job {
     Dmos(Vec<skate_host::bridge::DmoSpec>),
     /// Upright Object on one DMO (by id).
     UprightDmo(u32),
+    /// A launch pad, bouncer or the like: velocity (Unreal cm/s), whether it replaces the skater's own speed
+    /// (horizontal, vertical), and the gravity it was made for (cm/s²).
+    Launch([f32; 3], [bool; 2], f32),
+    /// The mod's reset key: a freshly loaded session takes this one's place, at the same spot.
+    Reset,
 }
 
 /// A DMO pose for the game thread (Unreal space): position cm, rotation quaternion (x, y, z, w).
@@ -88,6 +98,8 @@ pub struct Shared {
     pub cur_at: Instant,
     pub hud: Hud,
     pub audio: AudioFrame,
+    /// Every tick's inputs of Skate 3's own sound program, until the game takes them.
+    pub sound: std::collections::VecDeque<SoundFrame>,
     pub events: Vec<HudEvent>,
     pub controller: bool,
     /// The last controller poll (InputFrame::debug), for the mod log.
@@ -96,6 +108,8 @@ pub struct Shared {
     pub error: Option<String>,
     /// True while the session is being rebuilt after a failure.
     pub restarting: bool,
+    /// How many fresh sessions have taken over (Reset jobs, and rebuilds after a failure).
+    pub resets: u32,
     /// The DMOs after the last tick (or the last Dmos job).
     pub dmo_poses: Vec<SkDmoPose>,
 }
@@ -177,11 +191,58 @@ fn new_session(root: &Path) -> Result<Session, String> {
     Ok(s)
 }
 
+/// Puts the skater at an Unreal position (cm), facing `yaw` (degrees), moving at `velocity` (cm/s), and
+/// publishes that moment with nothing to blend from.
+fn place(session: &mut Session, shared: &Mutex<Shared>, position: [f32; 3], yaw: f32, velocity: [f32; 3]) -> Result<(), String> {
+    // Unreal yaw -> heading about skate +Y (skater local +Z faces forward).
+    let heading = std::f32::consts::FRAC_PI_2 - yaw.to_radians();
+    catch_unwind(AssertUnwindSafe(|| session.activate(crate::ue_to_skate(position), heading)))
+        .unwrap_or_else(|_| Err("skate engine panicked while activating".into()))?;
+    // Velocity in Unreal cm/s -> skate m/s, same axis swap as positions.
+    if velocity.iter().any(|v| *v != 0.) {
+        session.add_velocity([velocity[0] / 100., velocity[2] / 100., velocity[1] / 100.]);
+    }
+    session.take_hud_events();
+    let snap = snapshot(session);
+    let mut s = shared.lock().unwrap();
+    s.prev = snap.clone();
+    s.cur = snap;
+    s.cur_at = Instant::now();
+    s.events.clear();
+    s.error = None;
+    Ok(())
+}
+
+/// Loads a spare session on its own thread, below the game's priority: nothing waits for it unless the
+/// reset key is pressed before it is ready (then `hurry`). It takes about a quarter of a second; it took
+/// 10 to 19 s before Collections had its index, and every reset pressed within that time had to wait.
+fn load_fresh(root: &Path, done: &mpsc::Sender<Result<Session, String>>) -> Option<JoinHandle<()>> {
+    let (root, done) = (root.to_path_buf(), done.clone());
+    std::thread::Builder::new()
+        .name("skate-load".into())
+        .stack_size(crate::STACK)
+        .spawn(move || {
+            unsafe { SetThreadPriority(GetCurrentThread(), -2) };   // THREAD_PRIORITY_LOWEST
+            let loaded = catch_unwind(AssertUnwindSafe(|| new_session(&root))).unwrap_or_else(|_| Err("loading panicked".into()));
+            let _ = done.send(loaded);
+        })
+        .ok()
+}
+
+/// The spare session is needed now: its loading goes on at normal priority.
+fn hurry(loading: &Option<JoinHandle<()>>) {
+    if let Some(thread) = loading {
+        unsafe { SetThreadPriority(thread.as_raw_handle(), 0) };   // THREAD_PRIORITY_NORMAL
+    }
+}
+
 unsafe extern "system" {
     fn CreateWaitableTimerExW(attributes: *mut std::ffi::c_void, name: *const u16, flags: u32, access: u32) -> *mut std::ffi::c_void;
     fn SetWaitableTimer(timer: *mut std::ffi::c_void, due: *const i64, period: i32, routine: *mut std::ffi::c_void,
                         arg: *mut std::ffi::c_void, resume: i32) -> i32;
     fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+    fn GetCurrentThread() -> *mut std::ffi::c_void;
+    fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
 }
 
 /// Sleeps `d` on a high-resolution waitable timer (accurate to ~0.5 ms, independent of the
@@ -221,11 +282,13 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
         cur_at: Instant::now(),
         hud: Hud::default(),
         audio: AudioFrame::default(),
+        sound: std::collections::VecDeque::with_capacity(SOUND_QUEUE),
         events: Vec::new(),
         controller: false,
         pad_debug: [0; 12],
         error: None,
         restarting: false,
+        resets: 0,
         dmo_poses: Vec::new(),
     }));
     let period_secs = session.period();
@@ -241,6 +304,11 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
     let mut transport = ControllerTransport::default();
     let mut active = false;
     let mut paused = false;
+    // A spare session, so a reset (or a rebuild after the physics failed) swaps at once.
+    let (fresh_tx, fresh_rx) = mpsc::channel();
+    let mut spare: Option<Session> = None;
+    let mut loading = load_fresh(&root, &fresh_tx);
+    let mut wanted = false;
     let mut next = Instant::now() + period;
     let mut slow_ticks = 0u32;
     let mut late_ticks = 0u32;
@@ -251,6 +319,48 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
     let (mut minute_ticks, mut minute_total, mut minute_worst, mut minutes) = (0u32, 0f64, 0f64, 0u32);
 
     loop {
+        if loading.is_some() && let Ok(loaded) = fresh_rx.try_recv() {
+            loading = None;
+            match loaded {
+                Ok(fresh) => spare = Some(fresh),
+                Err(e) => {
+                    log(&format!("could not load a spare session: {e}"));
+                    wanted = false;
+                    shared.lock().unwrap().restarting = false;
+                }
+            }
+        }
+        // The spare session takes over between two ticks: same ground, rails, props and marker, and,
+        // while skating, the same place and direction, standing still on the board.
+        if wanted && let Some(fresh) = spare.take() {
+            wanted = false;
+            let started = Instant::now();
+            let mut old = std::mem::replace(&mut session, fresh);
+            match catch_unwind(AssertUnwindSafe(|| session.take_over(&mut old))) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log(&format!("reset: the ground or props did not come along: {e}")),
+                Err(_) => log("reset: taking over the ground and props panicked"),
+            }
+            if active {
+                let (position, yaw) = {
+                    let s = shared.lock().unwrap();
+                    let r = &s.cur.root;
+                    ([r[12], r[13], r[14]], r[5].atan2(r[4]).to_degrees())
+                };
+                if let Err(e) = place(&mut session, &shared, position, yaw, [0.; 3]) {
+                    active = false;
+                    shared.lock().unwrap().error = Some(e);
+                }
+                next = Instant::now() + period;
+            }
+            log(&format!("a fresh session took over in {:.1} ms (skating: {active})", started.elapsed().as_secs_f32() * 1000.));
+            // freeing a whole session takes a moment: not on the simulation's time
+            std::thread::spawn(move || drop(old));
+            loading = load_fresh(&root, &fresh_tx);   // the next spare
+            let mut s = shared.lock().unwrap();
+            s.restarting = false;
+            s.resets += 1;
+        }
         // Handle jobs until the next tick is due.
         // Jobs first; otherwise sleep in short precise steps until the tick is due. (recv_timeout
         // rides the coarse Windows timer: about half the ticks woke 10-15 ms late, and a late tick
@@ -300,6 +410,22 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
                 }
                 continue;
             }
+            Ok(Job::Launch(velocity, replace, gravity)) => {
+                if active {
+                    // same axis swap as place()
+                    session.launch([velocity[0] / 100., velocity[2] / 100., velocity[1] / 100.], replace[0], replace[1], gravity / 100.);
+                }
+                continue;
+            }
+            Ok(Job::Reset) => {
+                log(&format!("reset asked for ({})", if spare.is_some() { "the spare session is ready" } else { "the spare session is still loading" }));
+                wanted = true;
+                if spare.is_none() && loading.is_none() {
+                    loading = load_fresh(&root, &fresh_tx);
+                }
+                hurry(&loading);
+                continue;
+            }
             Ok(Job::Suspend) => {
                 active = false;
                 paused = false;
@@ -322,28 +448,12 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
                 continue;
             }
             Ok(Job::Activate(position, yaw, velocity, reply)) => {
-                // Unreal yaw -> heading about skate +Y (skater local +Z faces forward).
-                let heading = std::f32::consts::FRAC_PI_2 - yaw.to_radians();
-                let result = catch_unwind(AssertUnwindSafe(|| session.activate(crate::ue_to_skate(position), heading)))
-                    .unwrap_or_else(|_| Err("skate engine panicked while activating".into()));
+                let result = place(&mut session, &shared, position, yaw, velocity);
                 if result.is_ok() {
-                    // Velocity in Unreal cm/s -> skate m/s, same axis swap as positions.
-                    if velocity.iter().any(|v| *v != 0.) {
-                        session.add_velocity([velocity[0] / 100., velocity[2] / 100., velocity[1] / 100.]);
-                    }
-                    session.take_hud_events();
-                    let snap = snapshot(&session);
-                    let mut s = shared.lock().unwrap();
-                    s.prev = snap.clone();
-                    s.cur = snap;
-                    s.cur_at = Instant::now();
-                    s.events.clear();
-                    s.error = None;
-                    drop(s);
                     active = true;
                     next = Instant::now() + period;
                 }
-                let _ = reply.send(result.map(|_| ()));
+                let _ = reply.send(result);
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -402,6 +512,10 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
             Ok((snap, controller)) => {
                 let hud = session.hud();
                 let audio = session.audio();
+                let mut sound = session.sound();
+                if let Some((position, forward, up, _)) = &snap.camera {
+                    sound.set_camera(convert::ue_to_skate(*position), convert::skate_dir_to_ue(*forward), convert::skate_dir_to_ue(*up));
+                }
                 let events = session.take_hud_events();
                 let dmo_poses: Vec<SkDmoPose> = session.dmo_poses().iter().map(dmo_pose_to_ue).collect();
                 let mut s = shared.lock().unwrap();
@@ -410,6 +524,10 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
                 s.cur_at = scheduled;
                 s.hud = hud;
                 s.audio = audio;
+                if s.sound.len() >= SOUND_QUEUE {
+                    s.sound.pop_front(); // nobody is listening: keep the newest
+                }
+                s.sound.push_back(sound);
                 s.events.extend(events);
                 if s.events.len() > 256 {
                     s.events.drain(..128);
@@ -420,21 +538,21 @@ pub fn run(root: PathBuf, installed: Arc<AtomicU64>, jobs: mpsc::Receiver<Job>, 
                 // The session is poisoned (NaN bodies never recover): report it and rebuild.
                 log(&format!("physics failed, rebuilding the session: {}", &e[..e.len().min(400)]));
                 active = false;
-                {
-                    let mut s = shared.lock().unwrap();
-                    s.error = Some(e);
-                    s.restarting = true;
+                if spare.is_none() && loading.is_none() {
+                    loading = load_fresh(&root, &fresh_tx);
                 }
-                match new_session(&root) {
-                    Ok(fresh) => session = fresh,
-                    Err(e) => log(&format!("could not rebuild the session: {e}")),
-                }
-                shared.lock().unwrap().restarting = false;
-                next = Instant::now() + period;
+                hurry(&loading);
+                wanted = spare.is_some() || loading.is_some();
+                let mut s = shared.lock().unwrap();
+                s.error = Some(e);
+                s.restarting = wanted;
                 continue;
             }
         }
 
+        if let Some(report) = session.take_launch_report() {
+            log(&report);
+        }
         for notice in skate_host::notices::take() {
             log(&notice);
         }

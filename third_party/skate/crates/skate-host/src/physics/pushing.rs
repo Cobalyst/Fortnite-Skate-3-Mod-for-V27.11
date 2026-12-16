@@ -1,5 +1,5 @@
 //! PHYSICS_STATE_OFFBOARD_PUSHING (502): the off-board skater holding RB on a prop's grab spline,
-//! pushing / pulling / turning it (Fortnite skate mod, ported 2026-10-09 from the Skate 3 image).
+//! pushing / pulling / turning it (Fortnite skate mod, ported from the Skate 3 image).
 //!
 //! Ours (the shipped executable; TU3 addresses are 0x2AD40 higher here): vtable 82321884,
 //! constructor 82D18CB8, reset 82D18F28, Enter 82D19488, Update 82D19BC8, Exit 82D19B70,

@@ -1,6 +1,12 @@
 //! Typed access to converted stock skater XML values, without engine objects.
+use crate::attrib_hash::numeric_id;
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct Field {
@@ -24,16 +30,40 @@ pub struct Collection {
 pub struct Collections {
     version: u32,
     collections: Vec<Collection>,
+    /// (class, key) identity -> place in `collections`, made on the first lookup. Without it every field
+    /// read hashed the names of all 6,849 collections again: 10 of the 11 s a session took to load.
+    #[serde(skip)]
+    index: OnceLock<HashMap<(u64, u64), usize>>,
 }
+
+/// The file the shared copy was read from: its path, size and date.
+type Origin = (PathBuf, u64, Option<SystemTime>);
 
 impl Collections {
     pub fn entries(&self) -> &[Collection] {
         &self.collections
     }
 
-    pub fn load(asset_root: &Path) -> Result<Self, String> {
+    /// One copy for every session and everything in a session that reads it (nothing ever writes to it):
+    /// a fresh session, which the mod's reset key needs at once, does not parse the file seven times over.
+    pub fn load(asset_root: &Path) -> Result<Arc<Self>, String> {
+        static SHARED: Mutex<Option<(Origin, Arc<Collections>)>> = Mutex::new(None);
         let path = asset_root.join("private/stock/skater-collections.json");
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let origin = (path, file.len(), file.modified().ok());
+        let mut shared = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((from, data)) = &*shared {
+            if *from == origin {
+                return Ok(Arc::clone(data));
+            }
+        }
+        let data = Arc::new(Self::read(&origin.0)?);
+        *shared = Some((origin, Arc::clone(&data)));
+        Ok(data)
+    }
+
+    fn read(path: &Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let data: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if data.version != 1 {
             return Err(format!(
@@ -43,7 +73,7 @@ impl Collections {
         }
         let mut identities = std::collections::BTreeSet::new();
         for item in &data.collections {
-            if !identities.insert((crate::attrib_hash::numeric_name(&item.class_name), crate::attrib_hash::numeric_name(&item.key))) {
+            if !identities.insert((numeric_id(&item.class_name), numeric_id(&item.key))) {
                 return Err(format!(
                     "Duplicate collection {}/{}",
                     item.class_name, item.key
@@ -53,24 +83,30 @@ impl Collections {
         Ok(data)
     }
 
+    /// The first collection with this identity.
+    fn find(&self, class_id: u64, key: &str) -> Option<&Collection> {
+        let index = self.index.get_or_init(|| {
+            let mut index = HashMap::with_capacity(self.collections.len());
+            for (i, c) in self.collections.iter().enumerate() {
+                index.entry((numeric_id(&c.class_name), numeric_id(&c.key))).or_insert(i);
+            }
+            index
+        });
+        index.get(&(class_id, numeric_id(key))).map(|i| &self.collections[*i])
+    }
+
     pub fn field(&self, class: &str, key: &str, name: &str) -> Result<&Field, String> {
         // Converted vaults can retain numeric identities when debug names were
         // unavailable. Both spellings identify the same native AttribSys entry.
-        let class_id = crate::attrib_hash::numeric_name(class);
-        let field_id = crate::attrib_hash::numeric_name(name);
+        let class_id = numeric_id(class);
+        let field_id = numeric_id(name);
         let mut current = key;
         for _ in 0..=self.collections.len() {
-            let current_id = crate::attrib_hash::numeric_name(current);
             let item = self
-                .collections
-                .iter()
-                .find(|c| {
-                    (c.class_name == class || crate::attrib_hash::numeric_name(&c.class_name) == class_id)
-                        && (c.key == current || crate::attrib_hash::numeric_name(&c.key) == current_id)
-                })
+                .find(class_id, current)
                 .ok_or_else(|| format!("Missing stock collection {class}/{current}"))?;
             if let Some(field) = item.fields.get(name).or_else(|| {
-                item.fields.iter().find(|(key, _)| crate::attrib_hash::numeric_name(key) == field_id)
+                item.fields.iter().find(|(key, _)| numeric_id(key) == field_id)
                     .map(|(_, field)| field)
             }) {
                 return Ok(field);

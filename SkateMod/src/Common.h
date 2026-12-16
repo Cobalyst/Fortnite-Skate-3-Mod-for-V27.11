@@ -21,6 +21,11 @@ namespace Client
 {
     void Tick(SDK::UWorld* World, float DeltaSeconds);
     void DrawHud(SDK::UCanvas* Canvas);
+    // The game left the match (to the lobby or a replay): the skate HUD, Hall of Meat screen and
+    // sounds end with it.
+    void LeftMatch();
+    void SaveModSetting(const char* Key, int Value);   // one line of mod_settings.txt
+    int ModSetting(const char* Key, int Default);      // the same line read (Default when it is missing)
     bool IsSkating();
     // The skater and where the mod last placed it (false when not skating).
     bool GetPin(SDK::ACharacter** Character, SDK::FVector* Location);

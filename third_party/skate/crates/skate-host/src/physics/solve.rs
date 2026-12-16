@@ -10,6 +10,26 @@ use skate_core::physics::{
     skeleton_body::PART_COUNT,
 };
 
+/// (Fortnite mod) Skate 3 ends every fall after five seconds, at about 50 m/s at the most, and looks half a metre
+/// ahead for contacts. Above about 60 m/s the whole skater passed through the ground between two ticks.
+const LONGEST_FALL_SPEED: f32 = 50.0;
+
+/// The contact query of this tick: the game's own, but beyond its fastest fall it looks ahead as far as the
+/// skater falls in the tick, which is what the game does at every lower speed.
+fn contact_query(physics: &GamePhysics, skater: &SkaterRuntime) -> skate_core::physics::collision::WorldContactSettings {
+    let mut query = physics.query;
+    let fall = physics
+        .board
+        .bodies()
+        .iter()
+        .chain(skater.skeleton.bodies())
+        .fold(0.0_f32, |fastest, body| fastest.max(-body.rates.linear_velocity.y));
+    if fall > LONGEST_FALL_SPEED {
+        query.maximum_separating_distance = query.maximum_separating_distance.max(fall / 60.0);
+    }
+    query
+}
+
 pub(super) fn advance(
     physics: &mut GamePhysics,
     skater: &mut SkaterRuntime,
@@ -36,11 +56,12 @@ pub(super) fn advance(
     // Skeleton82BE5094 passes false to82768728: its edge threshold is -1,
     // whereas the board requests .999. GroundPipeline supplies the remaining
     // shared values. Do not let the second query overwrite the first's rows.
+    let query = contact_query(physics, skater);
     let mut contacts = physics
         .world
-        .query_primitives(&board_volumes, physics.query, physics.retention)
+        .query_primitives(&board_volumes, query, physics.retention)
         .to_vec();
-    let mut skeleton_query = physics.query;
+    let mut skeleton_query = query;
     skeleton_query.edge_cos_bend_normal_threshold = -1.0;
     let mut skeleton_world_volumes = skeleton_volumes.clone();
     skeleton_colliders::retain_world_volumes(

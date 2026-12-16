@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Common.h"
+#include <string>
+#include <vector>
 
 // Skate 3 trickline HUD: Skate 3's own trickdisplay2 movie (art, animation and ActionScript)
 // played by the APT player and fed from the skate engine's ScoreModule (SkateHud.cpp).
@@ -49,4 +51,42 @@ namespace Hud
 
     // Hall of Meat x-ray skeleton on / off (mod_settings.txt: xray).
     void SetXray(bool bOn);
+
+    // ---- replays (ReplayTrack.cpp) ----
+    // The numbers behind the skate HUD at one moment, as the replay recorder saves them. Saved byte for
+    // byte: only ever add fields at the end (an older track then reads them as 0).
+    enum FrameFlag : uint32_t
+    {
+        FrameSequenceActive = 1 << 0, FrameClean = 1 << 1, FrameSketchy = 1 << 2, FrameSwitch = 1 << 3, FrameFakie = 1 << 4,
+        FrameHomActive = 1 << 5, FrameHomShown = 1 << 6,
+        FrameMarkerMenu = 1 << 7, FrameCanGoTo = 1 << 8, FrameCanPlace = 1 << 9, FrameCanDrop = 1 << 10,
+        FrameDropper = 1 << 11,        // the object dropper's screen covered the HUD
+        FrameOverlay = 1 << 12,        // the prop overlay, its five parameters in the next five bits
+        FrameOverlayParam = 1 << 13,
+    };
+#pragma pack(push, 1)
+    struct Frame
+    {
+        uint32_t Flags = 0;
+        float Sequence = 0, Line = 0, LineSeconds = 0, Multiplier = 0;
+        float MarkerProgress = 0;
+        float HomScore = 0, HomMetrics[5] = {}, HomPoints[5] = {};
+        int8_t HomLevels[25] = {};
+    };
+#pragma pack(pop)
+    struct FrameEvent { int Kind = 0; std::string Text; };
+    // Live, after Poll: this frame's HUD, the trickline events since the last call, and the x-ray
+    // skeleton's skinning matrices (16 floats per bone, null when it is not showing) with each bone's
+    // joint in the bind pose (3 floats).
+    Frame Capture();
+    void TakeEvents(std::vector<FrameEvent>& Out);
+    const float* XrayPose(int& Bones, const float*& Pivots);
+    // Watching a replay: the recorded HUD, through the same movies. Step moves it on by replay time (F null:
+    // skate mode was off, the display leaves); Reset empties it at once (a jump in the replay).
+    void ReplayReset();
+    void ReplayEvent(int Kind, const std::string& Text);
+    void ReplayStep(const Frame* F, float Seconds);
+    void ReplayXray(const float* Skin, int Bones);
+    void ReplayStop();                                   // the replay closed, or its HUD was switched off
+    void DrawReplay(SDK::UCanvas* Canvas, bool bShow);   // bShow false: only Notice texts
 }

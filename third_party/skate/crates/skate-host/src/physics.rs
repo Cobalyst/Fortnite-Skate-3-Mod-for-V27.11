@@ -380,6 +380,17 @@ impl GamePhysics {
         self.refresh_grab_scene()
     }
 
+    /// The installed ground without any DMO meshes, and its rails (for a session that replaces this one).
+    pub(crate) fn static_ground(
+        &self,
+    ) -> Result<Option<(BoardWorld, std::sync::Arc<crate::grind_world::StaticProvider>)>, String> {
+        let Some((triangles, metadata, seams)) = &self.static_world else {
+            return Ok(None);
+        };
+        let world = crate::skate_world::world_with_dmos(triangles, metadata, *seams, &mut dmo::Dmos::default(), self.settings.floor_material)?;
+        Ok(Some((world, std::sync::Arc::clone(&self.grind_world))))
+    }
+
     /// Replaces the object-dropper DMOs (dmo.rs).
     pub(crate) fn set_dmos(&mut self, specs: Vec<dmo::DmoSpec>) -> Result<(), String> {
         let template = self.board.bodies()[skate_core::physics::board::BodyId::Deck.index()];

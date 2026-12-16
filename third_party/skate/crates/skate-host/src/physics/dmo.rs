@@ -1,5 +1,5 @@
 //! Object-dropper DMOs (Skate 3 "dynamic objects": props such as barriers, bins, benches) as rigid
-//! bodies in the board's island (Fortnite skate mod, 2026-10-09).
+//! bodies in the board's island (Fortnite skate mod).
 //!
 //! Each body comes from the object's own RenderWare data: its PartDefinition (0x40007: inertia,
 //! inverse body frame, contact material) and its collision volumes (0x80002: sphere, capsule, box,

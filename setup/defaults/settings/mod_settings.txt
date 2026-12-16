@@ -1,0 +1,63 @@
+# Skate mod settings. Change a value, then get off the board and on again (J) for it to apply.
+# 1 = on, 0 = off.
+
+# Hall of Meat: Skate 3's bail mode (without its slow motion). Also toggled with H in skate mode.
+hall_of_meat 1
+
+# Hall of Meat x-ray skeleton (Skate 3's dem_bones) over the skater. 0 = off.
+xray 1
+
+# Bail controls: while bailing, the arrow keys pick Skate 3's bail pose (only while held; every
+# other key does exactly what it does while riding). 0 = off.
+bail_controls 1
+
+# Very high falls. 1 = the skater stays on until it touches the ground, then Skate 3's landing rules decide (bail or land).
+# 0 = auto bail: it goes limp in the air. Also toggled with [ in skate mode.
+high_fall_stay 1
+
+# Emotes when you bail. 1 = the emote stops, 0 = it keeps playing. Also toggled with the \ key in skate mode.
+emote_stop_on_bail 1
+
+# Multi body flips: front / back flips of the whole skater keep rotating while held, like on
+# Normal / Hardcore, instead of Easy's single flip. Nothing else about Easy changes. Also toggled with N.
+multi_body_flips 0
+
+# Your character's size on the board. 0 = stretched to Skate 3's skeleton, 1 = scaled evenly to Skate 3's height,
+# 2 = its normal Fortnite size. Also changed with 8 in skate mode.
+body_fit 2
+
+# Fortnite's own outfit physics while skating (tails, cloaks, hair). 0 = off: outfits are stiff.
+fortnite_physics 1
+
+# Board graphic. 1 = your Fortnite wrap, 0 = Skate 3's own graphic. Also toggled with 7 in skate mode.
+board_wrap 1
+
+# Keyboard for the skate controls only: in skate mode Fortnite hears nothing but Esc. Also toggled with = in skate mode.
+skate_keys_only 0
+
+# The skate HUD in Fortnite replays (trick names, score, Hall of Meat). Switched on and off with 9 while watching one.
+replay_hud 0
+
+# On-foot D-pad gestures (Skate 3 lets you pick four). Numbers:
+#  0 Air Guitar  1 Airplane  2 Boxing  3 Bruce Lee  4 Check Time  5 Devil  6 Double Gun  7 Dunno
+#  8 Finger Wag  9 Fists  10 Bicep Flex  11 Flip Table  12 Fonz "Eh"  13 Freedom  14 Fist
+#  15 Getaway  16 Get Outta Here  17 Handcuffs  18 High Pump  19 Low Pump  20 Prewind  21 Peace
+#  22 Point  23 Raise The Roof  24 Shaka  25 Shrug  26 Point To Sky  27 Snap  28 Soul Arch
+#  29 Spock  30 Surf's Up  31 Swing High  32 Swing Low  33 Throw Arms  34 Thumbs Down  35 Wings
+#  36 Yard Sale
+gesture_up 21
+gesture_down 7
+gesture_left 0
+gesture_right 24
+
+# Ground repair: no holes at the foot of steep hills, at trees on slopes and at stacked rocks (the skater fell
+# through the map there). Only works while nothing but trees is above the skater; under the map, under streets
+# and under roofs nothing changes (superdude). 0 = off.
+ground_repair 1
+
+# Solid walls (OFF = Skate 3's own collision): rocks, cliffs and walls taller than the skater block the board, and
+# ground found above the skater is made solid. Turning it on stops under-the-map glitches such as superdude.
+solid_walls 0
+
+# Show grind spots: draws a yellow line on every grindable edge the mod found around you. 0 = off.
+show_rails 0

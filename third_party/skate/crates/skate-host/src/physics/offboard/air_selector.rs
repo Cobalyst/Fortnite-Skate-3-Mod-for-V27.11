@@ -163,6 +163,15 @@ impl AirSelector {
         }
         Ok(true)
     }
+    /// Fortnite mod: looks for the landing again during a long flight (core `look_again`).
+    pub(crate) fn look_again(&mut self, world: &BoardWorld, context: Context, frame: i32) -> Result<(), &'static str> {
+        if let Some(request) = self.core.look_again(frame, self.settings.query.sphere_radius) {
+            let result =
+                StaticScene::new(world)?.trajectory(request, context.matching_group_2952, core::MESH_REJECT_MASK)?;
+            self.core.found_landing(frame, request, result);
+        }
+        Ok(())
+    }
     pub(crate) fn consume_requery(&mut self) -> Result<bool, &'static str> {
         let Some(prediction) = self.completed_requery else {
             return Ok(false);

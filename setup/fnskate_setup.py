@@ -3,6 +3,7 @@
 Finds Skate 3 on this PC (a disc image .iso, or an extracted game folder with default.xex and data\\),
 copies out only the game files the mod needs, converts them, and checks every result against the
 mod's manifest. Nothing is downloaded and no game files come with the mod.
+Run again after an update of the mod, it only makes what is new; the player's settings are kept.
 
     setup\\python\\python.exe setup\\fnskate_setup.py [path to Skate 3 .iso or default.xex]
 """
@@ -16,13 +17,20 @@ LIB = os.path.join(SETUP, 'lib')
 PY = sys.executable
 VGM = os.path.join(SETUP, 'vgmstream', 'vgmstream-cli.exe')
 CONVERT = os.path.join(SETUP, 'skate-convert', 'iw4l-skate-convert.exe')
+DEFAULTS = os.path.join(SETUP, 'defaults')      # the mod's own files for skate-data (no game content)
 os.environ['FNSKATE_DATA'] = SD
 os.environ['FNSKATE_VGMSTREAM'] = VGM
 sys.path.insert(0, LIB)
 import bigfile, refpack, chunkref, xiso  # noqa: E402
 
-NEEDED_GAME_FILES = ['default.xex', 'data/big', 'data/audio', 'data/anim', 'data/content/parkassets.big',
-                     'data/content/marquee.big', 'data/content/createacharacter.big']
+# what the sound program is made from, and everything else
+SOUND_GAME_FILES = ['default.xex', 'data/big/db.big'] + ['data/audio/' + n for n in (
+    'audiofiles.big', 'grains.big', 'wheels.big', 'ambienceresident.big', 'ambience.big', 'MixMapSK8.mxb')]
+NEEDED_GAME_FILES = SOUND_GAME_FILES + ['data/big', 'data/anim', 'data/content/parkassets.big',
+                                        'data/content/marquee.big', 'data/content/createacharacter.big']
+SOUND_PROGRAM = 'sounds/engine/skate_sound.bin'
+MENU_SOUNDS = ('sk8_menu', 'HOM_Set_1')         # the banks sounds.txt names
+SETTINGS = ('mod_settings.txt', 'keybinds.txt')
 LOG = None
 
 
@@ -63,7 +71,8 @@ def search_pc():
             'program files (x86)', 'appdata', 'node_modules', '.git', 'msocache', 'recovery', 'perflogs'}
     found = []
     drives = [d + ':\\' for d in string.ascii_uppercase if os.path.exists(d + ':\\')]
-    say('Looking for Skate 3 on drives ' + ', '.join(d[:2] for d in drives) + ' (this can take a minute)...')
+    say('Looking for Skate 3 on drives ' + ', '.join(d[:2] for d in drives) + '. This can take some minutes on a big drive.')
+    say('To skip the search: close this window and drag your Skate 3 .iso onto the SETUP file.')
     for drive in drives:
         stack = [(drive, 0)]
         while stack:
@@ -115,12 +124,17 @@ def choose_source(arg):
             return found[int(a) - 1]
 
 
-def game_folder(source):
-    """An extracted game folder: the player's own, or the needed files copied out of the .iso."""
+def game_folder(source, files):
+    """An extracted game folder: the player's own, or the given files copied out of the .iso."""
+    def complete(folder, what):
+        for f in files:
+            if not os.path.exists(os.path.join(folder, *f.split('/'))):
+                fail(f'{what} is not complete: {f} is missing.')
+        return folder
     if not source.lower().endswith('.iso'):
-        return os.path.dirname(source)
+        return complete(os.path.dirname(source), 'the Skate 3 folder')
     out = os.path.join(WORK, 'game')
-    say('Copying the needed files out of the disc image (a few GB, takes a few minutes)...')
+    say('Copying the needed files out of the disc image...')
     iso = xiso.Iso(source)
     last = [0]
 
@@ -130,12 +144,10 @@ def game_folder(source):
             last[0] = pct
             say(f'  {pct}%')
     try:
-        iso.extract(NEEDED_GAME_FILES, out, progress)
+        iso.extract(files, out, progress)
     finally:
         iso.close()
-    if not is_skate3_folder(out):
-        fail('the disc image did not contain the expected Skate 3 files.')
-    return out
+    return complete(out, 'the disc image')
 
 
 # ----------------------------------------------------------------------------- steps
@@ -155,6 +167,26 @@ def lib(script, *args, what=None):
 
 def sha(path):
     return hashlib.sha256(open(path, 'rb').read()).hexdigest()
+
+
+def default_files():
+    """The mod's own files in skate-data. The settings and keyboard binds of an earlier version keep the player's values."""
+    for root, _, files in os.walk(DEFAULTS):
+        for f in files:
+            src = os.path.join(root, f)
+            dest = os.path.join(SD, os.path.relpath(src, DEFAULTS))
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if f not in SETTINGS or not os.path.exists(dest):
+                shutil.copyfile(src, dest)
+                continue
+            def pair(line):
+                w = line.split()
+                return w if len(w) == 2 and not line.startswith('#') else None
+            own = dict(filter(None, map(pair, open(dest, encoding='utf-8', errors='replace'))))
+            with open(src, encoding='utf-8') as i:
+                lines = [f'{w[0]} {own[w[0]]}\n' if w and w[0] in own else line for line, w in ((x, pair(x)) for x in i)]
+            with open(dest, 'w', encoding='utf-8') as o:
+                o.writelines(lines)
 
 
 def engine_data(game):
@@ -197,26 +229,6 @@ def archive_files(game, manifest):
                 open(os.path.join(park, 'unpacked', os.path.basename(f)), 'wb').write(chunkref.unpack(open(f, 'rb').read()))
             except Exception:
                 pass
-
-
-def grain_sources(game):
-    """sounds\\grains: each .grain of data\\audio\\grains.big without its header, decoded."""
-    out = os.path.join(SD, 'sounds', 'grains')
-    os.makedirs(out, exist_ok=True)
-    path = os.path.join(game, 'data', 'audio', 'grains.big')
-    _, items = bigfile.entries(path)
-    with open(path, 'rb') as f:
-        for name, off, size in items:
-            if not name.lower().endswith('.grain'):
-                continue
-            f.seek(off)
-            d = f.read(size)
-            o = int.from_bytes(d[0:4], 'big')
-            base = os.path.splitext(os.path.basename(name.replace('\\', '/')))[0]
-            snr = os.path.join(WORK, 'grains', base + '.snr')
-            os.makedirs(os.path.dirname(snr), exist_ok=True)
-            open(snr, 'wb').write(d[o:])
-            run([VGM, '-o', os.path.join(out, base + '.wav'), snr], 'decoding a rolling sound')
 
 
 def hud_textures():
@@ -320,42 +332,25 @@ def dropper_objects():
         '# terrain_no_tint_models (B318DCD18A1EDA42 / D11EA890B771D093)\n' + '\n'.join('0x' + x.lower() for x in nt) + '\n')
 
 
-def sounds():
-    say('Decoding the skateboard sounds (takes a few minutes)...')
-    lib('build_aems_assets.py', what='the skateboard sound banks')
-    audio = os.path.join(SD, 'extracted', 'audio')
-    shutil.copyfile(os.path.join(SD, 'extracted', 'audio_all', 'fstep_skateshoe1_sm.abk'), os.path.join(audio, 'fstep_skateshoe1_sm.abk'))
-    lib('build_aems_assets.py', 'fstep_skateshoe1_sm', what='the footstep sounds')
-    for j in glob.glob(os.path.join(SD, 'aems', '*.json')):
-        d = json.load(open(j))
-        with open(j[:-5] + '.txt', 'w') as f:
-            f.write('# bnk_index rate channels samples loop loop_start loop_end\n')
-            for k, v in sorted(d.items(), key=lambda kv: int(kv[0])):
-                f.write(f"{k} {v['rate']} {v['channels']} {v['samples']} {int(v['loop'])} {v['loop_start']} {v['loop_end']}\n")
-    # every stream of every SPLC bank -> sounds\full\<bank>_NNN.wav
-    full = os.path.join(SD, 'sounds', 'full')
+def menu_sounds():
+    say('Decoding the menu sounds...')
+    full = os.path.join(SD, 'sounds', 'full')       # every stream of a bank -> <bank>_NNN.wav
     os.makedirs(full, exist_ok=True)
-    for bnk in sorted(glob.glob(os.path.join(SD, 'extracted', 'audio_all', '*.bnk'))):
-        b = os.path.splitext(os.path.basename(bnk))[0]
+    for b in MENU_SOUNDS:
         carve = os.path.join(WORK, 'splc', b)
-        lib('carve_splc.py', bnk, carve, what='splitting a sound bank')
+        lib('carve_splc.py', os.path.join(SD, 'extracted', 'audio_all', b + '.bnk'), carve, what='splitting a sound bank')
         for sps in sorted(glob.glob(os.path.join(carve, '*.sps'))):
             snr = sps[:-4] + '.snr'
             os.replace(sps, snr)
             subprocess.run([VGM, '-o', os.path.join(full, os.path.basename(snr)[:-4] + '.wav'), snr], capture_output=True)
-    # the individual sounds the sound settings name: a stream of a bank, or one of the sounds\full files
-    raw = os.path.join(SD, 'sounds', 'raw')
-    os.makedirs(raw, exist_ok=True)
-    for name, src in json.load(open(os.path.join(SETUP, 'raw_sources.json'))).items():
-        if 'full' in src:
-            shutil.copyfile(os.path.join(full, src['full']), os.path.join(raw, name))
-        else:
-            subprocess.run([VGM, '-s', str(src['stream']), '-o', os.path.join(raw, name), os.path.join(SD, *src['bank'].split('/'))],
-                           capture_output=True)
+
+
+def sound_program(game):
+    say("Starting Skate 3's own sound program once and saving it for the mod...")
+    lib('sound_program.py', game, os.path.join(SD, *SOUND_PROGRAM.split('/')), what='the sound program')
 
 
 def check(manifest):
-    say('Checking every file...')
     bad, missing = [], []
     for rel, want in manifest['runtime'].items():
         p = os.path.join(SD, *rel.split('/'))
@@ -369,6 +364,7 @@ def check(manifest):
 def tidy(manifest):
     """Leaves only what the mod reads (and the settings) in skate-data."""
     keep = {os.path.normcase(os.path.join(SD, *r.split('/'))) for r in manifest['runtime']}
+    keep |= {os.path.normcase(os.path.join(SD, 'settings', f)) for f in SETTINGS}
     for root, dirs, files in os.walk(SD, topdown=False):
         for f in files:
             p = os.path.join(root, f)
@@ -387,20 +383,34 @@ def main():
     say('This builds the mod\'s Skate 3 data from YOUR copy of Skate 3. Nothing is downloaded.')
     say('')
     manifest = json.load(open(os.path.join(SETUP, 'manifest.json')))
+    default_files()
+    bad, missing = check(manifest)
+    if not bad and not missing:
+        tidy(manifest)
+        shutil.rmtree(WORK, ignore_errors=True)
+        say('Everything is in place already: you can start the mod.')
+        return
+    update = {*bad, *missing} == {SOUND_PROGRAM}
+    if update:
+        say('The Skate 3 data of an earlier version of the mod is here: only the new sound file has to be made.')
     source = choose_source(sys.argv[1] if len(sys.argv) > 1 else '')
     t0 = time.time()
-    game = game_folder(source)
-    os.makedirs(SD, exist_ok=True)
-    if not (os.environ.get('FNSKATE_RESUME') and os.path.exists(os.path.join(SD, 'assets', 'private', 'skater.glb'))):
-        engine_data(game)   # (FNSKATE_RESUME=1, for testing the setup: keeps an earlier engine conversion)
-    archive_files(game, manifest)
-    hud_textures()
-    text_and_fonts()
-    skater_extras()
-    dropper_objects()
-    grain_sources(game)
-    sounds()
+    game = game_folder(source, SOUND_GAME_FILES if update else NEEDED_GAME_FILES)
+    if not update:
+        if not (os.environ.get('FNSKATE_RESUME') and os.path.exists(os.path.join(SD, 'assets', 'private', 'skater.glb'))):
+            engine_data(game)   # (FNSKATE_RESUME=1, for testing the setup: keeps an earlier engine conversion)
+        archive_files(game, manifest)
+        hud_textures()
+        text_and_fonts()
+        skater_extras()
+        dropper_objects()
+        menu_sounds()
+    sound_program(game)
+    say('Checking every file...')
     bad, missing = check(manifest)
+    if bad == [SOUND_PROGRAM]:      # its start uses a few floating point functions that may round differently on another processor
+        bad = []
+        LOG.write('note: the sound program is not byte for byte the one the mod was tested with\n')
     if bad or missing:
         for r in (missing + bad)[:30]:
             say(('  missing: ' if r in missing else '  different: ') + r)
@@ -409,7 +419,8 @@ def main():
     tidy(manifest)
     shutil.rmtree(WORK, ignore_errors=True)
     say('')
-    say(f'Done in {int(time.time() - t0) // 60} min. Skate 3 data is ready: you can start the mod now.')
+    t = int(time.time() - t0)
+    say(f'Done in {t // 60} min {t % 60} s. The Skate 3 data is ready: you can start the mod now.')
 
 
 if __name__ == '__main__':

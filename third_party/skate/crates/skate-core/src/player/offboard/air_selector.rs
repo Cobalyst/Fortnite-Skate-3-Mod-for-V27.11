@@ -57,6 +57,8 @@ pub struct Selector {
     pub requery_count_8488: i32,
     pub requery_position_8352: Vector,
     pub requery_normal_8368: Vector,
+    ///Fortnite mod: the frame in which `look_again` found the landing the first query did not reach.
+    pub found_late: Option<i32>,
 }
 impl Default for Selector {
     fn default() -> Self {
@@ -86,6 +88,7 @@ impl Selector {
             requery_count_8488: 0,
             requery_position_8352: [0.; 4],
             requery_normal_8368: [0.; 4],
+            found_late: None,
         }
     }
     ///82D6BD78 retains packet3904. Reset does not invent a new launch.
@@ -164,6 +167,45 @@ impl Selector {
             };
         }
         Ok(Some(request))
+    }
+    ///Fortnite mod (high fall key on "stay on"). Skate 3 looks two seconds ahead, once, when the flight begins,
+    ///and lets the skater go limp when that shows no landing (Post82D2FFF8, reason 26). Without that end the
+    ///flight needs a landing: the same query again, from where the skater is now, along the unchanged path.
+    ///A landing found this way keeps being checked, as82D6E798 does in the first two seconds, until just before it.
+    pub fn look_again(&self, frame: i32, radius: f32) -> Option<QueryRequest> {
+        let s = &self.sampling;
+        let missing = !s.selection.valid_6200;
+        let checking = self.found_late.is_some() && s.selection.landing_frame_8480.wrapping_sub(frame) > 15;
+        if s.pending_8492 || self.selected_index.is_none() || !(missing || checking) {
+            return None;
+        }
+        let mut trajectory = self.selected_candidate.trajectory;
+        let time = frame.wrapping_sub(self.selected_candidate.start_frame_112) as f32 * DT;
+        math::shift(&mut trajectory, time);
+        Some(request(trajectory, radius))
+    }
+    ///Publishes what82D6E8A0 publishes for a landing that moved; the path itself is not changed.
+    pub fn found_landing(&mut self, frame: i32, request: QueryRequest, result: QueryResult) {
+        if !result.valid() {
+            return;
+        }
+        let first = *self.found_late.get_or_insert(frame);
+        let s = &mut self.sampling.selection;
+        if s.valid_6200 {
+            let delta = math::sub(s.position_6176, result.contact_position);
+            if math::dot(delta, delta) <= 0.0001 {
+                return;
+            }
+        }
+        s.valid_6200 = true;
+        s.landing_frame_8480 = frame.wrapping_add(result.contact_frame);
+        //The landing pose blends in from the moment the landing is known.
+        s.scalar_8392 = s.landing_frame_8480.wrapping_sub(first) as f32 * DT;
+        s.velocity_6160 = request.trajectory.velocity_at(result.contact_frame as f32 * DT);
+        s.position_6176 = result.contact_position;
+        s.normal_6144 = result.suggested_normal();
+        s.word_8396 = (result.surface >> 7) & 0x1f;
+        s.candidate_scalar_100 = result.contact_position[1];
     }
 }
 pub fn request(mut trajectory: Trajectory, radius: f32) -> QueryRequest {

@@ -76,7 +76,7 @@ impl Owner {
         for query in &self.queries {
             // A query built from a non-finite hand / frame (one bad tick) finds nothing, as the
             // native comparisons would with NaN, instead of failing the whole session: that
-            // rebuilt the engine and dropped every placed prop (bug report 2026-10-10).
+            // rebuilt the engine and dropped every placed prop.
             let finite = query.position.iter().chain(query.sort_position.iter()).chain(query.bounds.extents.iter())
                 .chain(query.bounds.frame.iter().flatten()).all(|v| v.is_finite());
             if !finite {

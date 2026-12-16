@@ -3,7 +3,7 @@
 // Fast, serialized XInput for the whole process (Fortnite's own pad reading and the skate engine's).
 //
 // With a Bluetooth Xbox controller (xinputhid) connected, Windows takes ~40 ms to report each EMPTY
-// XInput slot, for xinput1_3 and xinput1_4 alike (measured 2026-10-07; the
+// XInput slot, for xinput1_3 and xinput1_4 alike (measured; the
 // connected slot answers in ~0.1 ms). Every such query stalls the caller, which showed as heavy
 // frame drops in both Fortnite and skate mode whenever the controller was in use. Calls from two
 // threads at once (game thread + skate simulation thread) could also leave both reading a frozen pad.
@@ -16,7 +16,7 @@ namespace XInputFix
     void Install();  // after MH_Initialize
     // This process hosts the match (ATLAS's background server window). While its window is not the
     // focused one it reads a neutral, unchanging pad: presses meant for the player's client window
-    // reached it and its buttons resumed a paused storm (Y, then A; 2026-10-09).
+    // reached it and its buttons resumed a paused storm (Y, then A).
     void SetServer(bool bServer);
     // Health log: the slowest real XInputGetState and the longest wait for the shared lock (ms)
     // since the last call.
